@@ -147,3 +147,24 @@ Caught immediately during Eric's v2.3 desk check (only 6 screens visible + stuck
      - `Page 00 (TT 4-strip)`: `free=40,396 B`, `largest=19,456 B`
      - `Pages 01/02/09/10 (Full-CJK LVGL)`: `free=65,868–66,016 B`, `largest=31,744 B`
      - `Pages 03..08 (5-strip I4)`: `free=38,460–38,584 B`, `largest=14,848 B` (`01/11`..`11/11` page counters aligned!)
+
+---
+
+## v2.5 List Mode Interaction Overhaul, Proportional Latin+CJK Font & Bidirectional `horizon.space.get` (2026-12-27)
+
+Caught during Eric's live Muse-pushed checklist test (`恬恬追蹤清單` photo review):
+1. **Proportional Latin (`lv_font_montserrat_14`) + Full-CJK Fallback (`hv2_caption_font`)**:
+   - Replaced chunky 16px fixed-width `lv_font_unscii_16` Latin base with proportional `lv_font_montserrat_14` -> fallback to `caption_font()` (3,500+ CJK + Vietnamese accented Latin).
+   - Latin words (`Messenger`, `eGPU`, `TradingView`) now take half the width, AND built-in `LV_SYMBOL_OK` renders a crisp vector checkmark (`✓`) — eliminating both missing-glyph `∩` boxes (`▶` / `✓`) and TuanTuan Home left-column overlap.
+2. **Complete 2-Button Checklist Ergonomics (`SPACE_MODE_LIST`)**:
+   - **Bottom-right short press (`hv2_space_handle_bottom_short`)**: Advances cursor row-by-row (`0 -> 1 -> ... -> N-1`); pressing once more on the last item resets cursor to `0` and naturally exits to Page 10! (`kpi`/`bars`/`spark` modes are NOT intercepted and exit immediately on bottom short press.)
+   - **Top-right short/long press**: Short toggles `[✓]` / `[  ]` and persists to NVS immediately; long toggles Privacy Cover.
+   - **4 Dedicated Single-Line Ellipsis Rows (`LV_LABEL_LONG_MODE_DOTS`)**: Selected row gets `#1E4D7B` highlight pill + `>` prefix; long labels truncate cleanly with `...` without wrapping or shifting indent.
+   - **Split Left/Right Unclippable Footer**: Left-aligned `右上:勾選/遮罩` (no full-width brackets) + right-aligned dynamic `右下:下一項` (non-last item) vs `右下:下一頁` (last item).
+3. **Bidirectional Check-State Sync (`horizon.space.get` + Smart Upsert Merge)**:
+   - Added `horizon.space.get` Home Link read command so Meta Muse can inspect live locally toggled `checked` states & cursor across all 3 slots.
+   - Upgraded `space_upsert_ex()` so re-pushing a checklist with matching `title` (or `id`) automatically preserves locally checked items by `label` (unless `"force_reset": true`), verified by ASan/UBSan host tests.
+   - Updated `docs/MUSE_APP_DEV_SPEC.md` and `firmware/src/guide_s3.md`.
+4. **Signed Binaries**:
+   - Live (`build-muse-tds3-pdm`, `0x20000` only): `3,018,752 B` (28% free), SHA-256 `bf26a226a1104508425150ef008c8bcc7c4178592aafe6f5d4a45a4a1bac400d`.
+   - PDM Mic Candidate (`build-225-pdm`): `3,018,752 B` (28% free), SHA-256 `2b880dbc716194590084c0076e653f8405dbbd7ce72ba7c74d83ee71980d69bb`.

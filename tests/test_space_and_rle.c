@@ -136,6 +136,18 @@ int main(void)
     char act[32]; int item_idx = -1;
     assert(space_handle_button(&st, 1, act, sizeof(act), &item_idx));
     assert(strcmp(act, "check_item") == 0 && item_idx == 0 && st.slots[1].items[0].checked == 1);
+
+    /* Re-push same checklist title -> local checkmark MUST survive (unless force_reset=true) */
+    assert(space_upsert(&st, 1, &lst));
+    assert(st.slots[1].items[0].checked == 1);
+    assert(space_upsert_ex(&st, 1, &lst, true));
+    assert(st.slots[1].items[0].checked == 0);
+    assert(space_handle_button(&st, 1, act, sizeof(act), &item_idx)); /* re-check item 0 */
+
+    /* Bottom short press on LIST: move cursor down, exit only after last item */
+    assert(space_list_next_or_exit(&st) == true && st.slots[1].cursor == 1);
+    assert(space_list_next_or_exit(&st) == false && st.slots[1].cursor == 0);
+
     assert(!space_handle_button(&st, 3, act, sizeof(act), &item_idx));
     assert(st.slots[1].cursor == 1);
 

@@ -70,12 +70,27 @@ def main() -> int:
         "passcode_screens_tick();",
         "passcode_screens_tick();",
     )
-    # Add definition of hv2_caption_font at end of muse_ui.c if missing
+    # Add proportional Latin (Montserrat 14 w/ LV_SYMBOL_OK) + Full-CJK fallback definition
     ui_txt = ui_c.read_text(encoding="utf-8")
-    if "const lv_font_t *hv2_caption_font(void)\n{" not in ui_txt:
-        ui_txt += "\nconst lv_font_t *hv2_caption_font(void)\n{\n    return caption_font();\n}\n"
+    prop_fn = (
+        "\nconst lv_font_t *hv2_caption_font(void)\n"
+        "{\n"
+        "    static lv_font_t prop_font;\n"
+        "    if (!prop_font.get_glyph_dsc) {\n"
+        "        prop_font = lv_font_montserrat_14;\n"
+        "        prop_font.fallback = caption_font();\n"
+        "    }\n"
+        "    return &prop_font;\n"
+        "}\n"
+    )
+    old_fn = "\nconst lv_font_t *hv2_caption_font(void)\n{\n    return caption_font();\n}\n"
+    if "prop_font = lv_font_montserrat_14;" not in ui_txt:
+        if old_fn in ui_txt:
+            ui_txt = ui_txt.replace(old_fn, prop_fn, 1)
+        else:
+            ui_txt += prop_fn
         ui_c.write_text(ui_txt, encoding="utf-8")
-        print("  [OK]   Exported hv2_caption_font() in muse_ui.c")
+        print("  [OK]   Upgraded hv2_caption_font() -> proportional Montserrat 14 + Full-CJK fallback")
 
     # Hook bridge enrollment approval card into muse_ui.c view selector
     patch_once(
@@ -190,6 +205,17 @@ def main() -> int:
     add_command(commands, "device.health",''',
     )
 
+    patch_once(
+        nc_cpp,
+        '"horizon.space.get"',
+        '    add_command(commands, "device.health",',
+        '''    {
+        cJSON *o=cJSON_CreateObject();
+        cJSON_AddItemToObject(o,"slot",string_param("Optional slot 0..2; omit to read all active slots and checked states"));
+        add_command(commands,"horizon.space.get","Read current Space slots including locally toggled checklist checked states and cursor.",nullptr,o);
+    }
+    add_command(commands, "device.health",''',
+    )
     patch_once(
         nc_cpp,
         '"horizon.chat"',
@@ -436,9 +462,13 @@ bool h225_panel(bool idle, bool available) {
             v2_page = 0;
             hv2_tt_event(TT_STATE_WAKE, 2000, TT_STATE_IDLE);
         } else if (cmd == 1) {
-            /* Bottom short press -> Next page (0..10) */
-            v2_page = (v2_page + 1) % V2_TOTAL_PAGES;
-            if (v2_page == 0 && !hv2_has_tuantuan()) v2_page = 1;
+            /* Bottom short press: in Muse Space LIST mode advance cursor until last item, else Next page */
+            if (v2_page == 9 && hv2_space_handle_bottom_short()) {
+                /* consumed: moved cursor to next item in checklist */
+            } else {
+                v2_page = (v2_page + 1) % V2_TOTAL_PAGES;
+                if (v2_page == 0 && !hv2_has_tuantuan()) v2_page = 1;
+            }
         } else if (v2_page == 0) {
             if (cmd == 2) { place = (place + 1) % 3; hv2_tt_event(TT_STATE_WAKE, 1500, TT_STATE_IDLE); }
             else if (cmd == 3) { v2_page = 9; } /* Top long on Home -> jump to Muse Space */

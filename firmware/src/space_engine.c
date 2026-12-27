@@ -22,16 +22,37 @@ bool space_store_validate(const space_store_t *st)
     return true;
 }
 
-bool space_upsert(space_store_t *st, int slot_idx, const space_slot_t *incoming)
+bool space_upsert_ex(space_store_t *st, int slot_idx, const space_slot_t *incoming, bool force_reset)
 {
     if (!st || !incoming || slot_idx < 0 || slot_idx >= SPACE_MAX_SLOTS) return false;
     if (incoming->mode > SPACE_MODE_LIST || incoming->mood > 4) return false;
     if (incoming->item_count > SPACE_MAX_ITEMS || incoming->spark_count > SPACE_MAX_SPARK) return false;
     if (!incoming->title[0]) return false;
 
+    const space_slot_t *prev = &st->slots[slot_idx];
     space_slot_t copy = *incoming;
     copy.active = 1;
     if (copy.cursor >= SPACE_MAX_ITEMS) copy.cursor = 0;
+
+    /* Preserve user's locally toggled checkmarks & cursor when Muse re-pushes the same LIST card */
+    bool same_list = (!force_reset && prev->active && prev->mode == SPACE_MODE_LIST &&
+                      copy.mode == SPACE_MODE_LIST &&
+                      ((prev->id[0] && copy.id[0] && strcmp(prev->id, copy.id) == 0) ||
+                       strcmp(prev->title, copy.title) == 0));
+    if (same_list) {
+        if (copy.item_count > 0) {
+            copy.cursor = prev->cursor < copy.item_count ? prev->cursor : (uint8_t)(copy.item_count - 1);
+        }
+        for (int i = 0; i < copy.item_count; i++) {
+            for (int j = 0; j < prev->item_count; j++) {
+                if (prev->items[j].label[0] && strcmp(copy.items[i].label, prev->items[j].label) == 0) {
+                    copy.items[i].checked = prev->items[j].checked;
+                    break;
+                }
+            }
+        }
+    }
+
     for (int i = 0; i < copy.item_count; i++) {
         if (copy.items[i].pct > 100) copy.items[i].pct = 100;
         if (copy.items[i].color > SPACE_COL_RED) copy.items[i].color = SPACE_COL_WHITE;
@@ -42,6 +63,24 @@ bool space_upsert(space_store_t *st, int slot_idx, const space_slot_t *incoming)
     st->slots[slot_idx] = copy;
     st->active_slot = (uint8_t)slot_idx;
     return true;
+}
+
+bool space_upsert(space_store_t *st, int slot_idx, const space_slot_t *incoming)
+{
+    return space_upsert_ex(st, slot_idx, incoming, false);
+}
+
+bool space_list_next_or_exit(space_store_t *st)
+{
+    if (!st || st->privacy_cover) return false;
+    space_slot_t *s = &st->slots[st->active_slot];
+    if (!s->active || s->mode != SPACE_MODE_LIST || s->item_count <= 1) return false;
+    if (s->cursor + 1u < s->item_count) {
+        s->cursor++;
+        return true; /* consumed: stay on list page, highlight next row */
+    }
+    s->cursor = 0; /* wrap cleanly for next visit, let caller advance to next page */
+    return false;
 }
 
 bool space_clear_slot(space_store_t *st, int slot_idx)

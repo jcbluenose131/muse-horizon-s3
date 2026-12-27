@@ -55,6 +55,7 @@ bool hv2_lv_translate_tick(int64_t ms, bool force);
 bool hv2_translate_key(int cmd);
 bool hv2_lv_space_tick(int64_t ms, time_t utc, bool force);
 bool hv2_space_key(int cmd);
+bool hv2_space_handle_bottom_short(void);
 bool hv2_lv_bridge_tick(int64_t ms, bool force);
 bool hv2_bridge_key(int cmd);
 
