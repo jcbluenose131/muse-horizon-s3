@@ -195,3 +195,23 @@ Resolved all 14 items from Eric & Meta Muse's joint field-challenge audit (`Hori
    - Live (`build-muse-tds3-pdm`, `0x20000` only): `3,084,288 B` (**26% free**), SHA-256 `372f9685ff3faed05657bfdaf1a51f42898f2eec517ee388b2efa5d4cb533292`.
    - PDM Mic Candidate (`build-225-pdm`): `3,084,288 B` (**26% free**), SHA-256 `b800bcd0141a54975cb9cb363a6386925a8246159a8141916618bc7593dab681`.
    - Live `COM4` report: `0 Panics`, `TuanTuan 4-Strip PASS (MOOD=2)`, `Muse Cloud WS PASS`, `SNTP synced=1`, `3-City Weather wx=3`, `TradingView Market PASS`, **`FW-08/09/10 3-Slot PASS (slot 0+1+2 & spark[] verified + v1->v2 NVS migrated)`**, `All Pages 11/11 rendered`.
+
+---
+
+## v3.1 Zero-Missing-Glyph Audit, Bulletproof Global 2-Button State Machine & Live Market Refresh Feedback (2026-12-27)
+
+Caught during Eric's v3.0 photo & tactile button check:
+1. **Missing-Glyph Font Audit (`0` Missing Glyphs Across 245 Non-ASCII Chars)**:
+   - Programmatically audited every non-ASCII codepoint in `horizon_v2_rt.c` against compiled `lv_font_montserrat_14` + `muse_font_vi_14` + `muse_font_cjk_noto_tc_16`.
+   - Caught the only 2 missing glyphs (`·` `0xB7` causing `胡志明市 [] 工作中` and `°` `0xB0`); replaced with crisp ASCII `|` and `C` -> audit confirmed **`MISSING: []`**.
+2. **Unified, Conflict-Free Global 2-Button State Machine (`h225_panel_keys`)**:
+   - **Root cause of broken double-click**: v3.0 used a `280 ms` release-to-release timer that fired Single-Click *while the 2nd press was still held down*, eating the double-click and causing forward loops.
+   - **Fix**: Single-click flush (`340 ms`) now pauses whenever `s_bot_down == true`; 2nd press-down within `420 ms` fires **Double-Click (`Prev Page` / `List Prev Item`) IMMEDIATELY on press-down** and swallows the 2nd release; holding Bottom-Right `>= 600 ms` fires **Instant Home (`Page 0`) while still held** (never sacrificed!).
+   - Added **Top-Right Double-Click (`<= 400 ms`) on Page 3 (`Muse Space`)** to switch among active Slots `0/1/2` even when Slot 0 is a checklist (zero conflict with Top-Short checkmark or Top-Long privacy cover!).
+3. **Guaranteed TradingView Manual Refresh (`hv2_market_key` + `TV HH:MM:SS`)**:
+   - Root cause: `hv2_market_wants_fetch()` cleared `s_mkt_force_fetch` before checking heap, gave no `"更新中..."` visual cue, and displayed only `HH:MM`.
+   - Fix: Peek-then-dispatch (`hv2_market_mark_dispatched()`), immediate `"更新中..."` / `"TradingView 重整中..."` feedback, lowered heap threshold to `46 KiB`, and upgraded timestamp to **`TV HH:MM:SS`** (with seconds).
+4. **Measured Live Hardware Verification (`COM4`, 2026-12-27, 0 Panics)**:
+   - Live (`build-muse-tds3-pdm`, `0x20000` only): `3,084,288 B` (26% free), SHA-256 `b5d2daf3107dbef4b1d8507ba8bafa5a6f649f2c73ad86bdf7817905ec04957d`.
+   - PDM Mic Candidate (`build-225-pdm`): `3,084,288 B` (26% free), SHA-256 `9e0824ca12324b9059fefa3274d84d5de99d2573048a7a8a30323943f594a025`.
+   - Live `COM4` verified: **`HORIZON MARKET MANUAL REFRESH -> HTTP 200 OK 4/4 seq=2` in `1.3s`**, `0 Panics`, `11/11 pages PASS`, `3-Slot + spark[] PASS`, user's `恬恬追蹤清單` + `cursor=3` + checkmarks preserved intact.
