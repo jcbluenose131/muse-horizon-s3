@@ -57,7 +57,7 @@ static canvas_rle_meta_t s_crle;
 static uint8_t *s_crle_fb_top; /* bound to runner's split 13,600 B top I4 fb */
 static uint8_t *s_crle_fb_bot; /* bound to runner's split 13,600 B bottom I4 fb */
 static atomic_bool s_crle_request_i4;
-static atomic_bool s_jump_to_space;
+static atomic_int s_jump_page = ATOMIC_VAR_INIT(-1);
 static bool s_crle_dirty;
 static char s_crle_req_id[81];
 static noise_ctrl_session_generation_t s_crle_gen;
@@ -80,15 +80,25 @@ static int s_bridge_cursor;
 static atomic_bool s_bridge_http_busy;
 static char s_bridge_last_status[48];
 
-/* 6. Full-CJK LVGL Overlay for Pages 6 (Muse Space) & 7 (Smart Home Bridge) */
+/* 6. Full-CJK LVGL Overlay for Pages 1(Chat), 2(Translate), 9(Space) & 10(Bridge) */
 static lv_obj_t *s_lv_root;
 static lv_obj_t *s_lv_bar;
 static lv_obj_t *s_lv_hdr;
 static lv_obj_t *s_lv_src;
 static lv_obj_t *s_lv_body;
 static lv_obj_t *s_lv_foot;
-static int s_lv_kind; /* 0=none, 1=space, 2=bridge */
+static int s_lv_kind; /* 0=none, 1=space, 2=bridge, 3=chat, 4=translate */
 static int64_t s_lv_last_ms;
+
+/* 7. Muse Chat & Bilingual Translate State (<900 B static RAM, 0 heap) */
+static char s_chat_user[96];
+static char s_chat_reply[384];
+static char s_chat_state[24] = "待命中";
+static int  s_chat_offset;
+static int  s_tr_pair; /* 0=中↔越, 1=中↔日, 2=中↔英 */
+static char s_tr_src[128];
+static char s_tr_dst[160];
+static char s_tr_note[96];
 
 static void str_copy_z(char *dst, size_t cap, const char *src)
 {
@@ -430,9 +440,9 @@ bool hv2_crle_wants_i4_bind(void)
     return atomic_load(&s_crle_request_i4) || hv2_crle_wants_screen();
 }
 
-bool hv2_take_jump_to_space(void)
+int hv2_take_jump_page(void)
 {
-    return atomic_exchange(&s_jump_to_space, false);
+    return atomic_exchange(&s_jump_page, -1);
 }
 
 bool hv2_crle_render_into(uint8_t *fb_buf, uint32_t out_pal[16])
@@ -664,6 +674,117 @@ bool hv2_lv_bridge_tick(int64_t ms, bool force)
     }
     lv_label_set_text(s_lv_foot, "右上:切換/長按移除  右下:下一頁");
     return true;
+}
+
+/* ---------- Page 1: Muse Chat Full-CJK Interface (horizon.chat + PDM Voice Ready) ---------- */
+
+bool hv2_lv_chat_tick(int64_t ms, bool force)
+{
+    if (hv2_needs_ram_yield()) { hv2_lv_page_hide(); return false; }
+    bool need_draw = force || !s_lv_root || s_lv_kind != 3 || (ms - s_lv_last_ms >= 1000);
+    if (!need_draw) return true;
+    s_lv_last_ms = ms;
+
+    if (!lv_page_ensure(3, 0x1A3D6E)) return false;
+    lv_label_set_text(s_lv_hdr, "Muse 對話視窗");
+    lv_label_set_text(s_lv_src, s_chat_state[0] ? s_chat_state : "待命中");
+
+    char body[320];
+    if (!s_chat_reply[0] && !s_chat_user[0]) {
+        lv_label_set_text(s_lv_body,
+                          "與 Meta Muse 雲端已連線\n"
+                          "・手機對 Muse 下達指令可即時回顯於此\n"
+                          "・接上 PDM 麥克風後：長按右上鍵說話");
+        lv_label_set_text(s_lv_foot, "右上:翻頁(PDM長按說話)  右下:下一頁");
+    } else {
+        size_t rlen = strlen(s_chat_reply);
+        if ((size_t)s_chat_offset >= rlen) s_chat_offset = 0;
+        const char *slice = s_chat_reply + s_chat_offset;
+        if (s_chat_user[0] && s_chat_offset == 0) {
+            snprintf(body, sizeof(body), "你：%s\nMuse：%.190s", s_chat_user, slice);
+        } else {
+            snprintf(body, sizeof(body), "Muse (續)：%.230s", slice);
+        }
+        lv_label_set_text(s_lv_body, body);
+        lv_label_set_text(s_lv_foot, rlen > 180 ? "右上:續讀下一段  右下:下一頁" : "右上:重讀/對談  右下:下一頁");
+    }
+    return true;
+}
+
+bool hv2_chat_key(int cmd)
+{
+    if (cmd == 2) {
+        size_t rlen = strlen(s_chat_reply);
+        if (rlen > 180) {
+            int nxt = s_chat_offset + 150;
+            /* Advance safely to UTF-8 lead byte */
+            while ((size_t)nxt < rlen && ((uint8_t)s_chat_reply[nxt] & 0xC0) == 0x80) nxt++;
+            s_chat_offset = ((size_t)nxt < rlen) ? nxt : 0;
+        } else {
+            s_chat_offset = 0;
+        }
+        return true;
+    }
+    if (cmd == 3) {
+        s_chat_offset = 0;
+        return true;
+    }
+    return false;
+}
+
+/* ---------- Page 2: Bilingual Voice/Text Translate Interface (horizon.translate) ---------- */
+
+static const char *tr_pair_label(int p)
+{
+    switch (p % 3) {
+        case 1: return "中 ↔ 日";
+        case 2: return "中 ↔ 英";
+        default: return "中 ↔ 越";
+    }
+}
+
+bool hv2_lv_translate_tick(int64_t ms, bool force)
+{
+    if (hv2_needs_ram_yield()) { hv2_lv_page_hide(); return false; }
+    bool need_draw = force || !s_lv_root || s_lv_kind != 4 || (ms - s_lv_last_ms >= 1000);
+    if (!need_draw) return true;
+    s_lv_last_ms = ms;
+
+    if (!lv_page_ensure(4, 0x165B50)) return false;
+    lv_label_set_text(s_lv_hdr, "即時雙向翻譯");
+    lv_label_set_text(s_lv_src, tr_pair_label(s_tr_pair));
+
+    char body[448];
+    if (!s_tr_dst[0]) {
+        snprintf(body, sizeof(body),
+                 "目前語系：%s\n"
+                 "・請對 Muse 說「把這句翻成越文推到 S3」\n"
+                 "・麥克風到貨後：長按右上鍵開口即譯",
+                 tr_pair_label(s_tr_pair));
+        lv_label_set_text(s_lv_body, body);
+    } else {
+        if (s_tr_note[0]) {
+            snprintf(body, sizeof(body), "原文：%s\n譯文：%s\n讀音：%s", s_tr_src, s_tr_dst, s_tr_note);
+        } else {
+            snprintf(body, sizeof(body), "原文：%s\n\n譯文：%s", s_tr_src, s_tr_dst);
+        }
+        lv_label_set_text(s_lv_body, body);
+    }
+    lv_label_set_text(s_lv_foot, "右上:切換語系(越/日/英)  右下:下一頁");
+    return true;
+}
+
+bool hv2_translate_key(int cmd)
+{
+    if (cmd == 2) {
+        s_tr_pair = (s_tr_pair + 1) % 3;
+        return true;
+    }
+    if (cmd == 3) {
+        s_tr_src[0] = s_tr_dst[0] = s_tr_note[0] = 0;
+        return true;
+    }
+    return false;
 }
 
 bool hv2_bridge_key(int cmd)
@@ -913,11 +1034,51 @@ cJSON *hv2_handle_command(const char *command, const cJSON *params,
             return mk_err("invalid_params", "slot 0..2 and non-empty title required");
         }
         save_blob_nvs("hor_space", "store", &s_space, sizeof(s_space));
-        atomic_store(&s_jump_to_space, true);
+        atomic_store(&s_jump_page, 9);
         hv2_tt_event((tt_state_t)(inc.mood ? inc.mood : TT_STATE_CRAFT), 3500, TT_STATE_IDLE);
         muse_state_set_asleep(false);
         muse_state_poke();
         return mk_ok_msg("status", "space_saved");
+    }
+
+    if (strcmp(command, "horizon.chat") == 0) {
+        const char *u = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(params, "user"));
+        const char *r = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(params, "reply"));
+        const char *st = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(params, "state"));
+        if (!r && !st) return mk_err("invalid_params", "reply or state required");
+        portENTER_CRITICAL(&s_lock);
+        if (u) str_copy_z(s_chat_user, sizeof(s_chat_user), u);
+        if (r) { str_copy_z(s_chat_reply, sizeof(s_chat_reply), r); s_chat_offset = 0; }
+        str_copy_z(s_chat_state, sizeof(s_chat_state), st ? st : "已回覆");
+        portEXIT_CRITICAL(&s_lock);
+        atomic_store(&s_jump_page, 1);
+        hv2_tt_event(TT_STATE_WAKE, 3000, TT_STATE_IDLE);
+        muse_state_set_asleep(false);
+        muse_state_poke();
+        return mk_ok_msg("status", "chat_displayed");
+    }
+
+    if (strcmp(command, "horizon.translate") == 0) {
+        const char *pair = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(params, "pair"));
+        const char *src = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(params, "src"));
+        const char *dst = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(params, "dst"));
+        const char *note = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(params, "note"));
+        if (!dst || !*dst) return mk_err("invalid_params", "dst translation required");
+        portENTER_CRITICAL(&s_lock);
+        if (pair) {
+            if (strstr(pair, "ja")) s_tr_pair = 1;
+            else if (strstr(pair, "en")) s_tr_pair = 2;
+            else s_tr_pair = 0;
+        }
+        str_copy_z(s_tr_src, sizeof(s_tr_src), src ? src : "");
+        str_copy_z(s_tr_dst, sizeof(s_tr_dst), dst);
+        str_copy_z(s_tr_note, sizeof(s_tr_note), note ? note : "");
+        portEXIT_CRITICAL(&s_lock);
+        atomic_store(&s_jump_page, 2);
+        hv2_tt_event(TT_STATE_CRAFT, 3000, TT_STATE_IDLE);
+        muse_state_set_asleep(false);
+        muse_state_poke();
+        return mk_ok_msg("status", "translate_displayed");
     }
 
     if (strcmp(command, "horizon.space.clear") == 0) {

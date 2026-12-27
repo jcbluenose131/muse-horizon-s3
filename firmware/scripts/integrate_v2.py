@@ -190,6 +190,28 @@ def main() -> int:
     add_command(commands, "device.health",''',
     )
 
+    patch_once(
+        nc_cpp,
+        '"horizon.chat"',
+        '    add_command(commands, "device.health",',
+        '''    {
+        cJSON *r=cJSON_CreateObject(),*o=cJSON_CreateObject();
+        cJSON_AddItemToObject(r,"reply",string_param("Traditional Chinese reply <=360 UTF-8 bytes"));
+        cJSON_AddItemToObject(o,"user",string_param("Optional user question <=96 bytes"));
+        cJSON_AddItemToObject(o,"state",string_param("待命中 | 聆聽中 | 思考中 | 已回覆"));
+        add_command(commands,"horizon.chat","Display live Muse conversation turn on dedicated Full-CJK Muse Chat screen (Page 1).",r,o);
+    }
+    {
+        cJSON *r=cJSON_CreateObject(),*o=cJSON_CreateObject();
+        cJSON_AddItemToObject(r,"dst",string_param("Translated target text <=160 UTF-8 bytes"));
+        cJSON_AddItemToObject(o,"src",string_param("Original source text <=128 bytes"));
+        cJSON_AddItemToObject(o,"pair",string_param("zh-vi | zh-ja | zh-en"));
+        cJSON_AddItemToObject(o,"note",string_param("Optional pronunciation hint <=96 bytes"));
+        add_command(commands,"horizon.translate","Display large bilingual translation card on Full-CJK Translate screen (Page 2).",r,o);
+    }
+    add_command(commands, "device.health",''',
+    )
+
     # 7. Protect TTAN magic in owner_data.c when wiping `files` partition
     od_c = main_dir / "owner_data.c"
     patch_once(
@@ -271,9 +293,13 @@ static atomic_bool meteo_active;
 static int64_t refresh225 = 10000;
 static int64_t return_time;
 static int64_t live_paint;
-static int v2_page = 0; /* 0=TuanTuan, 1=Sunrise, 2=Weather, 3=Flip, 4=Focus, 5=Meeting, 6=Space(CJK), 7=Bridge(CJK) */
-static const int k_desk_map[6] = { -1, 0, 1, 6, 3, 7 };
-#define V2_TOTAL_PAGES 8
+/* Clean 11-page purposeful desk cycle (0 junk pages; Stopwatch + Chat + Translate + Space + Bridge!):
+ *   0=TuanTuan Home, 1=Muse Chat(CJK), 2=Translate(CJK), 3=Sunrise, 4=Weather,
+ *   5=Flip Clock, 6=Pomodoro Focus, 7=Stopwatch, 8=Meeting(4-city), 9=Muse Space(CJK), 10=Bridge(CJK)
+ */
+static int v2_page = 0;
+static const int k_desk_map[11] = { -1, -1, -1, 0, 1, 6, 3, 4, 7, -1, -1 };
+#define V2_TOTAL_PAGES 11
 
 static void wx225(void *arg) {
     int count = 0;
@@ -361,12 +387,16 @@ bool h225_panel(bool idle, bool available) {
             if (v2_page == 0 && !hv2_has_tuantuan()) v2_page = 1;
         } else if (v2_page == 0) {
             if (cmd == 2) { place = (place + 1) % 3; hv2_tt_event(TT_STATE_WAKE, 1500, TT_STATE_IDLE); }
-            else if (cmd == 3) { v2_page = 6; } /* Top long on Home -> jump to Muse Space! */
-        } else if (v2_page == 6) {
+            else if (cmd == 3) { v2_page = 9; } /* Top long on Home -> jump to Muse Space! */
+        } else if (v2_page == 1) {
+            hv2_chat_key(cmd);
+        } else if (v2_page == 2) {
+            hv2_translate_key(cmd);
+        } else if (v2_page == 9) {
             hv2_space_key(cmd);
-        } else if (v2_page == 7) {
+        } else if (v2_page == 10) {
             hv2_bridge_key(cmd);
-        } else if (v2_page >= 1 && v2_page <= 5) {
+        } else if (v2_page >= 3 && v2_page <= 8) {
             page = k_desk_map[v2_page];
             key(cmd - 1, ms);
         }
@@ -385,7 +415,7 @@ bool h225_panel(bool idle, bool available) {
     if (atomic_load(&meteo_active)) return false;
 
     /* Periodic Open-Meteo 3-city refresh (borrows visual RAM cleanly) */
-    if (ms >= refresh225 && v2_page <= 2 && !warning && due_first(time(NULL)) < 0 && time(NULL) > 1700000000 && !cmd) {
+    if (ms >= refresh225 && (v2_page == 0 || v2_page == 3 || v2_page == 4) && !warning && due_first(time(NULL)) < 0 && time(NULL) > 1700000000 && !cmd) {
         refresh225 = ms + 1200000;
         atomic_store(&live_cover, false);
         hv2_tt_home_hide();
@@ -399,7 +429,7 @@ bool h225_panel(bool idle, bool available) {
     }
 
     /* Route A: Default Page 0 -> TuanTuan 256-color Home */
-    if (hv2_take_jump_to_space()) v2_page = 6;
+    { int jp = hv2_take_jump_page(); if (jp >= 0 && jp < V2_TOTAL_PAGES) v2_page = jp; }
     bool want_crle = hv2_crle_wants_screen();
     bool need_i4 = hv2_crle_wants_i4_bind();
     if (v2_page == 0 && hv2_has_tuantuan() && !need_i4) {
@@ -418,20 +448,21 @@ bool h225_panel(bool idle, bool available) {
         }
     }
 
-    /* Route B: Pages 6 (Muse Space) & 7 (Smart Home Bridge) -> Full-CJK LVGL (0 missing glyphs, +27 KiB free RAM!) */
-    if ((v2_page == 6 || v2_page == 7) && !need_i4) {
+    /* Route B: Pages 1(Chat), 2(Translate), 9(Space), 10(Bridge) -> Full-CJK LVGL (0 missing glyphs, +27 KiB free RAM!) */
+    if ((v2_page == 1 || v2_page == 2 || v2_page == 9 || v2_page == 10) && !need_i4) {
         hv2_tt_home_hide();
         free_i4_panel();
-        bool ok = (v2_page == 6)
-            ? hv2_lv_space_tick(ms, time(NULL), cmd != 0)
-            : hv2_lv_bridge_tick(ms, cmd != 0);
+        bool ok = (v2_page == 1) ? hv2_lv_chat_tick(ms, cmd != 0)
+                : (v2_page == 2) ? hv2_lv_translate_tick(ms, cmd != 0)
+                : (v2_page == 9) ? hv2_lv_space_tick(ms, time(NULL), cmd != 0)
+                                 : hv2_lv_bridge_tick(ms, cmd != 0);
         if (ok) {
             atomic_store(&live_cover, true);
             return true;
         }
     }
 
-    /* Route C: Pages 1..5 or active HTML RLE -> Split 320x85 I4 Canvases (2 x 13.3 KiB, 0-fragmentation!) */
+    /* Route C: Pages 3..8 or active HTML RLE -> Split 320x85 I4 Canvases (2 x 13.3 KiB, 0-fragmentation!) */
     hv2_tt_home_hide();
     hv2_lv_page_hide();
     if (!live_panel) {
@@ -481,12 +512,12 @@ bool h225_panel(bool idle, bool available) {
             lv_obj_invalidate(live_panel);
             lv_obj_invalidate(live_panel_bot);
         }
-    } else if (cmd || ms - live_paint >= (v2_page == 3 && ms - flip_start < 700 ? 65 : 500)) {
+    } else if (cmd || ms - live_paint >= (v2_page == 5 && ms - flip_start < 700 ? 65 : 500)) {
         live_paint = ms;
         set_i4_default_palette();
         time_t current = time(NULL);
         shown = due_first(current); displayed = shown >= 0 ? peek225(shown) : 0;
-        page = (v2_page >= 1 && v2_page <= 5) ? k_desk_map[v2_page] : 0;
+        page = (v2_page >= 3 && v2_page <= 8) ? k_desk_map[v2_page] : 0;
         portENTER_CRITICAL(&wx_lock); memcpy(wx, report, sizeof wx); portEXIT_CRITICAL(&wx_lock);
         desk_render(ms, current);
         if (panorama) {

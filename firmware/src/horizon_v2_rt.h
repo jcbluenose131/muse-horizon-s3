@@ -42,12 +42,16 @@ void hv2_enroll_finish(void);
 /* Check whether an active completed or incoming horizon.canvas_rle frame wants the I4 canvas. */
 bool hv2_crle_wants_screen(void);
 bool hv2_crle_wants_i4_bind(void);
-bool hv2_take_jump_to_space(void);
+int  hv2_take_jump_page(void); /* -1 none, else target v2_page (1=Chat, 2=Translate, 9=Space) */
 bool hv2_crle_render_into(uint8_t *fb_buf, uint32_t out_pal[16]);
 bool hv2_crle_handle_key(int cmd, int64_t ms); /* returns true if consumed */
 
-/* Space & Bridge Full-CJK LVGL pages (Pages 6 & 7, 0 missing glyphs, 0 extra framebuffer RAM) */
+/* Full-CJK LVGL pages (Pages 1=Chat, 2=Translate, 9=Space, 10=Bridge; 0 missing glyphs, 0 extra fb RAM) */
 void hv2_lv_page_hide(void);
+bool hv2_lv_chat_tick(int64_t ms, bool force);
+bool hv2_chat_key(int cmd);
+bool hv2_lv_translate_tick(int64_t ms, bool force);
+bool hv2_translate_key(int cmd);
 bool hv2_lv_space_tick(int64_t ms, time_t utc, bool force);
 bool hv2_space_key(int cmd);
 bool hv2_lv_bridge_tick(int64_t ms, bool force);

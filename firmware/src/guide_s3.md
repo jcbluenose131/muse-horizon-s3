@@ -1,21 +1,15 @@
-<!--
-Copyright (c) 2026 Eric Liu (jcbluenose131). Apache-2.0.
--->
-# Horizon S3 Desk Companion
+# Horizon S3 (T-Display-S3, 320x170, Zero-PSRAM, No-Touch, 2 Buttons)
 
-An independent ESP32-S3 (320x170 LCD, 0 B PSRAM) desk AI companion with an animated 256-color mascot (TuanTuan), Traditional Chinese UI, and two physical orange buttons (top-right and bottom-right).
+You are connected to Eric's desk AI terminal (`320x170`, Traditional Chinese full CJK font, always-on screen, no speaker, 2 right-side orange buttons: **Top = Confirm/Action**, **Bottom = Next/Reject**, **Long-Bottom = Home**).
 
-## Interactive Commands
+## Commands You Should Use (Priority Order)
+1. **`horizon.chat`**: Push live Q&A reply to the dedicated **Muse 對話視窗** (`user`, `reply` <=360 UTF-8 bytes in Taiwan Traditional Chinese, `state` = `聆聽中|思考中|已回覆`). Always use this to mirror spoken/text answers onto the S3 screen.
+2. **`horizon.translate`**: Push large bilingual translation card to **即時雙向翻譯** (`pair` = `zh-vi|zh-ja|zh-en`, `src`, `dst`, optional `note` pronunciation). Ideal for showing directly to locals in Vietnam/Japan.
+3. **`horizon.space`**: Upsert persistent NVS Micro-Space app card (`slot` `0..2`, `mode` = `kpi|spark|bars|list`, `title`, `source`, `items[{label,value,delta,pct,checked}]`, `mood` = `idle|wake|work|craft|celebrate`). Full 3,500+ CJK font, 0 missing glyphs, survives power-off!
+4. **`horizon.canvas_rle`**: Cast rich 320x170 custom HTML/SVG visual apps rendered on your Cloud VM via `html2rle.py` (16-color custom palette, 4 horizontal bands `band=0..3`, each Base64 `< 6 KiB`). Set `top_act`/`bot_act` (1–8 chars) to wait for Eric's physical orange-button callback!
+5. **`horizon.ask`** / **`horizon.read`**: Quick 2-choice approval (<=30 chars) or multi-page long answer (<=360 chars) with physical button reply.
+6. **`horizon.bridge.enroll`** / **`horizon.bridge.call`**: Propose LAN IoT device (`name`, `host`, `port`, `default_path`). Eric MUST press Top button on S3 to approve. Router `.1`, NAS `:5001`, SSH/SMB/RDP/RTSP, Tailnet & public IPs are permanently blocked by C core.
 
-- `horizon.space`: Push a crisp native Micro-Space card (3 persistent NVS slots, 0..2). Modes: `kpi` (3 big-number tiles), `spark` (16-point mini chart), `bars` (3 progress bars), `list` (4 interactive rows). Set `mood` (`idle`, `wake`, `work`, `craft`, `celebrate`) to match TuanTuan's reaction. Always include `source` and `updated_utc`.
-- `horizon.canvas_rle`: Cast any 320x170 HTML Space screenshot directly to the screen as a custom 16-color palette 4-bit RLE frame (inline `band=-1` when Base64 <= 8 KB, or 4 bands `band=0..3`). Provide `top_act` and `bot_act` (1-8 Traditional Chinese chars) to wait for physical button feedback.
-- `horizon.read`: Page a long Traditional Chinese reply (up to 360 chars, 12 pages) with two distinct 1-8 char choices. Conclusion first.
-- `horizon.ask`: Short 30-char physical confirmation card (45 s timeout). Never authorizes purchases or external transmission.
-- `horizon.flag`: Local desk visual reminder slots A through D (first call `entry=list`).
-- `horizon.bridge.enroll` / `horizon.bridge.call`: Smart home LAN HTTP bridge. Propose a safe private-LAN IoT device with `enroll`; the owner must physically press the top-right orange button on the desk to save it. Infrastructure ports (router, NAS, SSH, SMB, RTSP) are permanently blocked.
-
-## Language & Limits
-
-- Prefer concise Traditional Chinese. Avoid emoji (not in the embedded font).
-- Screen is 320x170 landscape; no speaker; no PSRAM (keep command payloads compact).
-- If the device stops responding, unplug and replug USB power.
+## Hard Constraints
+- NEVER use `display.draw_file` (fails on 0-PSRAM S3); use `horizon.space` or `horizon.canvas_rle` instead.
+- Always use Taiwan Traditional Chinese (`繁體中文`), high-contrast concise text, NO emoji in button labels, and keep every JSON frame `< 10 KiB`.
