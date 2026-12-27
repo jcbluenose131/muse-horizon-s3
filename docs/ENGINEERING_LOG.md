@@ -112,3 +112,15 @@ Caught immediately during live desk visual inspection on `COM4` (`30:ed:a0:0a:59
 5. **Local CodeGraph & Cross-Platform Governance**:
    - Added `.codegraph/` to `.gitignore` and initialized local-only CodeGraph index (`46 files, 519 nodes, 1,075 edges`) for zero-token-waste AST navigation across C/Python modules.
    - Synced `docs/HARDWARE_GUIDE.md` with 2-strip architecture and dual-button Settings `MENU` gate.
+
+---
+
+## v2.3 UX, Full-CJK LVGL (Chat / Translate / Space / Bridge) & Charger-Power Wi-Fi Overhaul (2026-12-27)
+
+Caught during Eric's 6-photo live UI review & external wall-charger test:
+1. **Root Cause #1 (Missing CJK Glyphs: `請 Muse 間` / `未電` / `長按上鍵除`)**: `hv2_i4_label()` relied on `desk.h`'s ~200-glyph static bitmap font subset, silently dropping any unbaked Traditional Chinese character.
+   - **Fix**: Rewrote `Muse 空間` (Page 9) & `智慧家電安全橋接` (Page 10) AND added dedicated **Muse 對話視窗** (`horizon.chat`, Page 1) & **即時雙向翻譯** (`horizon.translate`, Page 2) as native LVGL screens using `hv2_caption_font()` (full 3,500+ CJK font — 0 missing glyphs, +27 KiB extra free RAM).
+2. **Root Cause #2 (Bloated Legacy Static Pages)**: Removed `出門清單`, `等待回覆/到貨`, `Muse A/B/C/D`, duplicate world clock, and static Vietnamese card while preserving **Stopwatch (`精準碼表`, Page 7)** -> streamlined to **11 purposeful desk pages**.
+3. **Root Cause #3 (Always-On Screen & Wall-Charger `WIFI_NAP_MS` Kill)**: `muse_input.c` checks `muse_console_host()` (USB data host) — on a pure wall charger with no PC host, it assumed battery mode, entered `s_cpu_low`, and turned Wi-Fi OFF via `WIFI_NAP_MS`. Furthermore, 20 dBm TX bursts on thin wall-charger cables can droop the 3.3V LDO.
+   - **Fix**: Patched `muse_input.c:sleep_refused()` -> `return true;` (true 24/7 always-on screen + Wi-Fi never naps on wall chargers) and capped Wi-Fi TX power at `17 dBm` (`esp_wifi_set_max_tx_power(68)`) in `wifi_mgr.c`.
+4. **Meta Muse App Development & Interaction Contract**: Authored full ready-to-paste contract in `docs/MUSE_APP_DEV_SPEC.md` and embedded compact version in `firmware/src/guide_s3.md` (`device.guide`), covering all 8 Home Link commands, 320×170 display rules, 2-button grammar, and `html2rle.py` bidirectional HTML apps (shared baseline for flagship ESP32-P4 `#226`).

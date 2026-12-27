@@ -105,6 +105,21 @@ def main() -> int:
         '    if (hv2_console_cmd(line)) return true;\n'
         '    if (!strcmp(line,"horizon.test")){',
     )
+    # 4b. Force Always-On desk screen & disable false-battery WIFI_NAP_MS on wall chargers!
+    patch_once(
+        inp_c,
+        "/* hv2_always_on */",
+        "static bool sleep_refused(void)\n{\n    return HEADLESS || mic_live();\n}",
+        "static bool sleep_refused(void)\n{\n    /* hv2_always_on */ return true;\n}",
+    )
+    # 4c. Cap Wi-Fi TX power at 17 dBm (68) to prevent wall-charger LDO droop during Wi-Fi assoc/DHCP
+    wifi_c = main_dir / "wifi_mgr.c"
+    patch_once(
+        wifi_c,
+        "esp_wifi_set_max_tx_power(68)",
+        "ESP_ERROR_CHECK(esp_wifi_start());",
+        "ESP_ERROR_CHECK(esp_wifi_start());\n    esp_wifi_set_max_tx_power(68); /* 17 dBm: charger-safe Wi-Fi */",
+    )
 
     # 5. Wire new commands into main/app.c
     app_c = main_dir / "app.c"
@@ -171,6 +186,28 @@ def main() -> int:
         cJSON_AddItemToObject(r,"path",string_param("HTTP path starting with /"));
         cJSON_AddItemToObject(o,"body",string_param("Optional HTTP POST body"));
         add_command(commands,"horizon.bridge.call","Call an already physically enrolled LAN smart-home device.",r,o);
+    }
+    add_command(commands, "device.health",''',
+    )
+
+    patch_once(
+        nc_cpp,
+        '"horizon.chat"',
+        '    add_command(commands, "device.health",',
+        '''    {
+        cJSON *r=cJSON_CreateObject(),*o=cJSON_CreateObject();
+        cJSON_AddItemToObject(r,"reply",string_param("Traditional Chinese reply <=360 UTF-8 bytes"));
+        cJSON_AddItemToObject(o,"user",string_param("Optional user question <=96 bytes"));
+        cJSON_AddItemToObject(o,"state",string_param("待命中 | 聆聽中 | 思考中 | 已回覆"));
+        add_command(commands,"horizon.chat","Display live Muse conversation turn on dedicated Full-CJK Muse Chat screen (Page 1).",r,o);
+    }
+    {
+        cJSON *r=cJSON_CreateObject(),*o=cJSON_CreateObject();
+        cJSON_AddItemToObject(r,"dst",string_param("Translated target text <=160 UTF-8 bytes"));
+        cJSON_AddItemToObject(o,"src",string_param("Original source text <=128 bytes"));
+        cJSON_AddItemToObject(o,"pair",string_param("zh-vi | zh-ja | zh-en"));
+        cJSON_AddItemToObject(o,"note",string_param("Optional pronunciation hint <=96 bytes"));
+        add_command(commands,"horizon.translate","Display large bilingual translation card on Full-CJK Translate screen (Page 2).",r,o);
     }
     add_command(commands, "device.health",''',
     )
@@ -256,8 +293,13 @@ static atomic_bool meteo_active;
 static int64_t refresh225 = 10000;
 static int64_t return_time;
 static int64_t live_paint;
-static int v2_page = 0; /* 0 = TuanTuan Home, 1..12 = Horizon pages 0..11, 13 = Space, 14 = Bridge */
-#define V2_TOTAL_PAGES 15
+/* Clean 11-page purposeful desk cycle (0 junk pages; Stopwatch + Chat + Translate + Space + Bridge!):
+ *   0=TuanTuan Home, 1=Muse Chat(CJK), 2=Translate(CJK), 3=Sunrise, 4=Weather,
+ *   5=Flip Clock, 6=Pomodoro Focus, 7=Stopwatch, 8=Meeting(4-city), 9=Muse Space(CJK), 10=Bridge(CJK)
+ */
+static int v2_page = 0;
+static const int k_desk_map[11] = { -1, -1, -1, 0, 1, 6, 3, 4, 7, -1, -1 };
+#define V2_TOTAL_PAGES 11
 
 static void wx225(void *arg) {
     int count = 0;
@@ -345,20 +387,24 @@ bool h225_panel(bool idle, bool available) {
             if (v2_page == 0 && !hv2_has_tuantuan()) v2_page = 1;
         } else if (v2_page == 0) {
             if (cmd == 2) { place = (place + 1) % 3; hv2_tt_event(TT_STATE_WAKE, 1500, TT_STATE_IDLE); }
-            else if (cmd == 3) { v2_page = 13; } /* Top long on Home -> jump to Muse Space! */
-        } else if (v2_page == 13) {
+            else if (cmd == 3) { v2_page = 9; } /* Top long on Home -> jump to Muse Space! */
+        } else if (v2_page == 1) {
+            hv2_chat_key(cmd);
+        } else if (v2_page == 2) {
+            hv2_translate_key(cmd);
+        } else if (v2_page == 9) {
             hv2_space_key(cmd);
-        } else if (v2_page == 14) {
+        } else if (v2_page == 10) {
             hv2_bridge_key(cmd);
-        } else {
-            page = v2_page - 1;
-            if (page == 5 && cmd == 3) return_time = ms + 12000;
-            else key(cmd - 1, ms);
+        } else if (v2_page >= 3 && v2_page <= 8) {
+            page = k_desk_map[v2_page];
+            key(cmd - 1, ms);
         }
     }
 
     if (!available || !idle || ms < return_time || hv2_needs_ram_yield()) {
         hv2_tt_home_hide();
+        hv2_lv_page_hide();
         if (live_panel) lv_obj_add_flag(live_panel, LV_OBJ_FLAG_HIDDEN);
         if (live_panel_bot) lv_obj_add_flag(live_panel_bot, LV_OBJ_FLAG_HIDDEN);
         if (hv2_needs_ram_yield()) free_i4_panel();
@@ -369,10 +415,11 @@ bool h225_panel(bool idle, bool available) {
     if (atomic_load(&meteo_active)) return false;
 
     /* Periodic Open-Meteo 3-city refresh (borrows visual RAM cleanly) */
-    if (ms >= refresh225 && v2_page <= 2 && !warning && due_first(time(NULL)) < 0 && time(NULL) > 1700000000 && !cmd) {
+    if (ms >= refresh225 && (v2_page == 0 || v2_page == 3 || v2_page == 4) && !warning && due_first(time(NULL)) < 0 && time(NULL) > 1700000000 && !cmd) {
         refresh225 = ms + 1200000;
         atomic_store(&live_cover, false);
         hv2_tt_home_hide();
+        hv2_lv_page_hide();
         free_i4_panel();
         if (esp_get_free_heap_size() > 63000) {
             atomic_store(&meteo_active, true);
@@ -381,11 +428,12 @@ bool h225_panel(bool idle, bool available) {
         return false;
     }
 
-    /* Route A: Default Page 0 -> TuanTuan 256-color Home (mutually exclusive with I4!) */
-    if (hv2_take_jump_to_space()) v2_page = 13;
+    /* Route A: Default Page 0 -> TuanTuan 256-color Home */
+    { int jp = hv2_take_jump_page(); if (jp >= 0 && jp < V2_TOTAL_PAGES) v2_page = jp; }
     bool want_crle = hv2_crle_wants_screen();
     bool need_i4 = hv2_crle_wants_i4_bind();
     if (v2_page == 0 && hv2_has_tuantuan() && !need_i4) {
+        hv2_lv_page_hide();
         free_i4_panel();
         portENTER_CRITICAL(&wx_lock); memcpy(wx, report, sizeof wx); portEXIT_CRITICAL(&wx_lock);
         Weather w = wx[place];
@@ -400,8 +448,23 @@ bool h225_panel(bool idle, bool available) {
         }
     }
 
-    /* Route B: Pages 1..14 or active HTML RLE -> Split 320x85 I4 Canvases (2 x 13.3 KiB, 0-fragmentation!) */
+    /* Route B: Pages 1(Chat), 2(Translate), 9(Space), 10(Bridge) -> Full-CJK LVGL (0 missing glyphs, +27 KiB free RAM!) */
+    if ((v2_page == 1 || v2_page == 2 || v2_page == 9 || v2_page == 10) && !need_i4) {
+        hv2_tt_home_hide();
+        free_i4_panel();
+        bool ok = (v2_page == 1) ? hv2_lv_chat_tick(ms, cmd != 0)
+                : (v2_page == 2) ? hv2_lv_translate_tick(ms, cmd != 0)
+                : (v2_page == 9) ? hv2_lv_space_tick(ms, time(NULL), cmd != 0)
+                                 : hv2_lv_bridge_tick(ms, cmd != 0);
+        if (ok) {
+            atomic_store(&live_cover, true);
+            return true;
+        }
+    }
+
+    /* Route C: Pages 3..8 or active HTML RLE -> Split 320x85 I4 Canvases (2 x 13.3 KiB, 0-fragmentation!) */
     hv2_tt_home_hide();
+    hv2_lv_page_hide();
     if (!live_panel) {
         size_t ssz = 64 + 13600; /* 13,664 B per 320x85 strip */
         if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < ssz + 256 ||
@@ -449,33 +512,27 @@ bool h225_panel(bool idle, bool available) {
             lv_obj_invalidate(live_panel);
             lv_obj_invalidate(live_panel_bot);
         }
-    } else if (cmd || ms - live_paint >= (v2_page == 7 && ms - flip_start < 700 ? 65 : 500)) {
+    } else if (cmd || ms - live_paint >= (v2_page == 5 && ms - flip_start < 700 ? 65 : 500)) {
         live_paint = ms;
         set_i4_default_palette();
         time_t current = time(NULL);
         shown = due_first(current); displayed = shown >= 0 ? peek225(shown) : 0;
-        if (v2_page == 13) {
-            hv2_space_draw_into_i4(current);
-        } else if (v2_page == 14) {
-            hv2_bridge_draw_into_i4();
-        } else {
-            page = (v2_page > 0 ? v2_page - 1 : 0);
-            portENTER_CRITICAL(&wx_lock); memcpy(wx, report, sizeof wx); portEXIT_CRITICAL(&wx_lock);
-            desk_render(ms, current);
-            if (panorama) {
-                for (int y = 0; y < 143; y++) {
-                    int col = colorindex(skyrow[y]);
-                    uint8_t *row = (y < 85) ? (fb + y * 160) : (fb_bot + (y - 85) * 160);
-                    for (int i = 0; i < 160; i++) {
-                        int b = row[i];
-                        if (!(b & 240)) b |= col << 4;
-                        if (!(b & 15)) b |= col;
-                        row[i] = b;
-                    }
+        page = (v2_page >= 3 && v2_page <= 8) ? k_desk_map[v2_page] : 0;
+        portENTER_CRITICAL(&wx_lock); memcpy(wx, report, sizeof wx); portEXIT_CRITICAL(&wx_lock);
+        desk_render(ms, current);
+        if (panorama) {
+            for (int y = 0; y < 143; y++) {
+                int col = colorindex(skyrow[y]);
+                uint8_t *row = (y < 85) ? (fb + y * 160) : (fb_bot + (y - 85) * 160);
+                for (int i = 0; i < 160; i++) {
+                    int b = row[i];
+                    if (!(b & 240)) b |= col << 4;
+                    if (!(b & 15)) b |= col;
+                    row[i] = b;
                 }
             }
-            flags_draw(current);
         }
+        flags_draw(current);
         static int64_t next_log;
         if (ms >= next_log || cmd) {
             next_log = ms + 30000;
