@@ -1,0 +1,29 @@
+# Build outputs & ESP-IDF artifacts (NEVER commit compiled images or sdkconfig containing tokens)
+build*/
+managed_components/
+dependencies.lock
+sdkconfig
+sdkconfig.old
+sdkconfig.sdk_token
+*.sdk_token
+
+# Private hardware backups, NVS dumps, Wi-Fi credentials & unredacted serial logs
+*.nvs
+*.nvs.bin
+*factory*.bin
+*backup*.bin
+*provision*.bin
+*private*
+*.log
+.env
+.env.*
+
+# Local compiled binaries & temp files
+tests/bin/
+*.o
+*.exe
+*.out
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

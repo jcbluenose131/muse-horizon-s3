@@ -1,0 +1,4 @@
+# Copy this file to ~/.config/muse-gadgets/sdkconfig.sdk_token (chmod 600)
+# Obtain your personal token from https://gadgets.muse.ai/ -> Account -> SDK tokens
+# NEVER commit your real token or compiled build directories to Git.
+CONFIG_GADGET_SDK_TOKEN="REPLACE_WITH_YOUR_PERSONAL_TOKEN"

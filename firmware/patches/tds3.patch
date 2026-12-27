@@ -1,0 +1,406 @@
+--- /dev/null
++++ b/esp32/components/muse/boards/board_tds3_pdm.c
+@@ -0,0 +1,270 @@
++/*
++ * Copyright (c) Meta Platforms, Inc. and affiliates.
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++/* 依 Meta T-Embed 範例改寫。標準 T-Display-S3，USB 朝右。
++ * 改為 I80、兩鍵、選配 PDM，移除旋鈕和音訊輸出。 */
++#include "esp_lcd_io_i80.h"
++#include "driver/gpio.h"
++#include "driver/i2s_pdm.h"
++#include "esp_check.h"
++#include "esp_lcd_panel_io.h"
++#include "esp_lcd_panel_ops.h"
++#include "esp_lcd_panel_vendor.h"
++#include "esp_log.h"
++#include "esp_lv_adapter.h"
++#include "esp_sleep.h"
++#include "freertos/FreeRTOS.h"
++#include "freertos/task.h"
++
++#include "muse_adapter_draw.h"
++#include "muse_audio.h"
++#include "muse_board.h"
++#include "muse_press_order.h"   /* muse_input_press_seen_for() */
++#include "muse_mem.h"
++
++static const char *TAG = "board";
++
++/* Switched 3.3 V rail enable (powers peripherals on VCC3V3). */
++#define PWR_EN_GPIO GPIO_NUM_15
++
++#define LCD_W 320
++#define LCD_H 170
++#define LCD_BL GPIO_NUM_38
++#define LCD_RD GPIO_NUM_9
++#define LCD_RST GPIO_NUM_5
++#define DRAW_BUF_LINES 10
++#define TALK_GPIO GPIO_NUM_14
++#define AUX_GPIO GPIO_NUM_0
++static esp_lcd_panel_handle_t s_panel;
++static muse_gpio_button_t s_talk, s_aux;
++
++static esp_err_t init(void)
++{
++    const gpio_config_t pins = {
++        .pin_bit_mask = (1ULL << PWR_EN_GPIO) | (1ULL << LCD_RD),
++        .mode = GPIO_MODE_OUTPUT,
++    };
++    ESP_RETURN_ON_ERROR(gpio_config(&pins), TAG, "LCD pins");
++    ESP_RETURN_ON_ERROR(gpio_set_level(LCD_RD, 1), TAG, "RD");
++    ESP_RETURN_ON_ERROR(gpio_set_level(PWR_EN_GPIO, 1), TAG, "LCD power");
++    vTaskDelay(pdMS_TO_TICKS(20));
++    ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_talk, TALK_GPIO), TAG, "PTT");
++    return muse_gpio_button_init(&s_aux, AUX_GPIO);
++}
++
++static lv_display_t *display_start(lv_indev_t **touch)
++{
++    *touch = NULL;
++
++    /* LCD backlight on GPIO38: keep off until panel is initialized. */
++    const gpio_config_t bl_cfg = {
++        .pin_bit_mask = 1ULL << LCD_BL,
++        .mode = GPIO_MODE_OUTPUT,
++    };
++    if (gpio_config(&bl_cfg) != ESP_OK) {
++        return NULL;
++    }
++    gpio_set_level(LCD_BL, 0);
++
++    const esp_lcd_i80_bus_config_t cfg = {
++        .dc_gpio_num = 7, .wr_gpio_num = 8, .clk_src = LCD_CLK_SRC_DEFAULT,
++        .data_gpio_nums = {39,40,41,42,45,46,47,48}, .bus_width = 8,
++        .max_transfer_bytes = LCD_W * DRAW_BUF_LINES * 2,
++    };
++    esp_lcd_i80_bus_handle_t bus = NULL;
++    if (esp_lcd_new_i80_bus(&cfg, &bus) != ESP_OK) return NULL;
++    esp_lcd_panel_io_handle_t io = NULL;
++    const esp_lcd_panel_io_i80_config_t io_cfg = {
++        .cs_gpio_num = 6, .pclk_hz = 16000000, .trans_queue_depth = 10,
++        .lcd_cmd_bits = 8, .lcd_param_bits = 8, .dc_levels = { .dc_data_level = 1 },
++    };
++    if (esp_lcd_new_panel_io_i80(bus, &io_cfg, &io) != ESP_OK) return NULL;
++
++    const esp_lcd_panel_dev_config_t panel_cfg = {
++        .reset_gpio_num = LCD_RST,
++        .rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB,
++        .bits_per_pixel = 16,
++    };
++    if (esp_lcd_new_panel_st7789(io, &panel_cfg, &s_panel) != ESP_OK) {
++        ESP_LOGE(TAG, "st7789");
++        return NULL;
++    }
++
++    if (esp_lcd_panel_reset(s_panel) != ESP_OK ||
++        esp_lcd_panel_init(s_panel) != ESP_OK ||
++        esp_lcd_panel_invert_color(s_panel, true) != ESP_OK ||
++        esp_lcd_panel_swap_xy(s_panel, true) != ESP_OK ||
++        esp_lcd_panel_mirror(s_panel, true, false) != ESP_OK ||
++        esp_lcd_panel_set_gap(s_panel, 0, 35) != ESP_OK ||
++        esp_lcd_panel_disp_on_off(s_panel, true) != ESP_OK) return NULL;
++
++    esp_lv_adapter_config_t adapter_cfg = ESP_LV_ADAPTER_DEFAULT_CONFIG();
++    adapter_cfg.task_core_id = MUSE_UI_CORE;
++    adapter_cfg.task_priority = MUSE_UI_PRIORITY;
++    if (esp_lv_adapter_init(&adapter_cfg) != ESP_OK) {
++        return NULL;
++    }
++    const esp_lv_adapter_display_config_t disp_cfg = {
++        .panel = s_panel,
++        .panel_io = io,
++        .profile = {
++            .interface = ESP_LV_ADAPTER_PANEL_IF_OTHER,
++            .rotation = ESP_LV_ADAPTER_ROTATE_0,
++            .hor_res = LCD_W,
++            .ver_res = LCD_H,
++            .buffer_height = DRAW_BUF_LINES,
++            .use_psram = false,
++            .require_double_buffer = true,
++        },
++        .tear_avoid_mode = ESP_LV_ADAPTER_TEAR_AVOID_MODE_NONE,
++    };
++    lv_display_t *disp = esp_lv_adapter_register_display(&disp_cfg);
++    const esp_lv_adapter_draw_bitmap_callbacks_t draw = { .custom_draw_bitmap = muse_adapter_draw_bitmap };
++    if (!disp || esp_lv_adapter_set_draw_bitmap_callbacks(disp, &draw, NULL) != ESP_OK
++        || esp_lv_adapter_start() != ESP_OK) {
++        return NULL;
++    }
++    return disp;
++}
++
++static bool display_lock(int timeout_ms)
++{
++    return esp_lv_adapter_lock(timeout_ms) == ESP_OK;
++}
++
++static void set_brightness(int pct)
++{
++    /* LCD backlight: HIGH enables full brightness, LOW shuts down. */
++    gpio_set_level(LCD_BL, pct > 0 ? 1 : 0);
++}
++
++static void panel_sleep(bool sleep)
++{
++    esp_lcd_panel_disp_sleep(s_panel, sleep);
++}
++
++#if CONFIG_MUSE_TDS3_PDM
++#if !CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG || CONFIG_ESP_CONSOLE_SECONDARY_UART
++#error "USB Serial/JTAG required; UART0 conflicts with the PDM header"
++#endif
++_Static_assert(MUSE_AUDIO_RATE == 16000, "Verify PDM clock if changing PCM rate");
++static i2s_chan_handle_t rx;
++static esp_err_t mic_init(void)
++{
++    i2s_chan_config_t chan = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
++    ESP_RETURN_ON_ERROR(i2s_new_channel(&chan, NULL, &rx), TAG, "PDM alloc");
++    i2s_pdm_rx_config_t cfg = {
++        .clk_cfg = I2S_PDM_RX_CLK_DEFAULT_CONFIG(MUSE_AUDIO_RATE),
++        .slot_cfg = I2S_PDM_RX_SLOT_PCM_FMT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO),
++        .gpio_cfg = { .clk = GPIO_NUM_43, .din = GPIO_NUM_44 },
++    };
++    cfg.clk_cfg.dn_sample_mode = I2S_PDM_DSR_8S;
++#if CONFIG_MUSE_TDS3_RIGHT
++    cfg.slot_cfg.slot_mask = I2S_PDM_SLOT_RIGHT;
++#endif
++    esp_err_t err = i2s_channel_init_pdm_rx_mode(rx, &cfg);
++    if (err != ESP_OK) { i2s_del_channel(rx); rx = NULL; }
++    return err;
++}
++static esp_err_t mic_power(bool on)
++{
++    if (!rx) return ESP_ERR_INVALID_STATE;
++    return on ? i2s_channel_enable(rx) : i2s_channel_disable(rx);
++}
++static esp_err_t mic_read(int16_t *mono, size_t frames)
++{
++    if (!rx || !mono || !frames || frames > SIZE_MAX / sizeof(*mono)) return ESP_ERR_INVALID_ARG;
++    size_t n = 0, need = frames * sizeof(*mono);
++    esp_err_t err = i2s_channel_read(rx, mono, need, &n, 250);
++    if (err != ESP_OK) return err;
++    return n == need ? ESP_OK : ESP_ERR_INVALID_SIZE;
++}
++#endif
++
++static unsigned poll_buttons(void)
++{
++    unsigned ev = muse_input_press_seen_for(muse_gpio_button_poll(&s_talk));
++    ev |= muse_input_press_seen_for(muse_gpio_button_poll(&s_aux) << 2);
++    return ev;
++}
++
++static void wait_buttons(int timeout_ms)
++{
++    muse_gpio_buttons_wait((muse_gpio_button_t *const[]){ &s_talk, &s_aux }, 2, timeout_ms);
++}
++
++static esp_err_t power_off(void)
++{
++    set_brightness(0);
++    if (s_panel) {
++        esp_lcd_panel_disp_on_off(s_panel, false);
++    }
++    while (gpio_get_level(TALK_GPIO) == 0 || gpio_get_level(AUX_GPIO) == 0) {
++        vTaskDelay(pdMS_TO_TICKS(20));
++    }
++    vTaskDelay(pdMS_TO_TICKS(50));
++    ESP_RETURN_ON_ERROR(esp_sleep_enable_ext0_wakeup(TALK_GPIO, 0), TAG, "wake button");
++    esp_deep_sleep_start();
++    return ESP_FAIL;
++}
++
++static void safe_display_off(void)
++{
++    muse_board_pin_hold(LCD_BL, 0);
++}
++
++static bool safe_key(void)
++{
++    return muse_gpio_safe_key(TALK_GPIO, true);
++}
++
++static const muse_board_t s_board = {
++    .name = "T-Display-S3 1.9",
++    .width = LCD_W,
++    .height = LCD_H,
++    .round = false,
++    .touch = false,
++    .diagonal_in = 1.9f,
++    .talk_button = "IO14",
++    .aux_button = "BOOT",
++    .wake_button = "IO14",
++    .talk_hint = { LV_ALIGN_RIGHT_MID, -6, 0 },
++    .aux_hint = { LV_ALIGN_TOP_RIGHT, -6, 6 },
++    .flat_menu_hints = true,
++    .frame_ms = 40,
++    .init = init,
++    .safe_key = safe_key,
++    .safe_display_off = safe_display_off,
++    .display_start = display_start,
++    .display_lock = display_lock,
++    .display_unlock = esp_lv_adapter_unlock,
++    .set_brightness = set_brightness,
++    .panel_sleep = panel_sleep,
++#if CONFIG_MUSE_TDS3_PDM
++    .mic_init = mic_init,
++    .mic_power = mic_power,
++    .mic_read = mic_read,
++    .mic_slot = 0,
++#endif
++    .poll_buttons = poll_buttons,
++    .wait_buttons = wait_buttons,
++    .power_off = power_off,
++};
++
++const muse_board_t *muse_board_get(void)
++{
++    return &s_board;
++}
+--- a/esp32/components/muse/Kconfig
++++ b/esp32/components/muse/Kconfig
+@@ -196,6 +196,10 @@
+             bool "LilyGO T-Display-S3 AMOLED 1.75 (H741-01; no audio)"
+             depends on IDF_TARGET_ESP32S3
+ 
++        config MUSE_BOARD_TDS3_PDM
++            bool "LilyGO T-Display-S3 1.9 I80"
++            depends on IDF_TARGET_ESP32S3
++
+         config MUSE_BOARD_LILYGO_T_EMBED_CC1101
+             bool "LilyGO T-Embed CC1101 (320x170 ST7789 LCD, encoder, PDM mic, MAX98357A)"
+             depends on IDF_TARGET_ESP32S3
+@@ -377,6 +381,15 @@
+             bool "OpenGND S1 (ESP32-S3-N16R8, 320x240 touch LCD, rotary crown, ES8311+ES7210)"
+             depends on IDF_TARGET_ESP32S3
+     endchoice
++
++    config MUSE_TDS3_PDM
++        bool "已核對四針與電壓，開啟 PDM CLK43 DIN44"
++        depends on MUSE_BOARD_TDS3_PDM
++        default n
++    config MUSE_TDS3_RIGHT
++        bool "PDM 取右聲道"
++        depends on MUSE_TDS3_PDM
++        default n
+ 
+     config MUSE_BOARD_M5STACK_STOPWATCH_FAMILY
+         bool
+@@ -455,6 +468,7 @@
+         default "waveshare_s3_143" if MUSE_BOARD_WAVESHARE_S3_143
+         default "waveshare_s3_146" if MUSE_BOARD_WAVESHARE_S3_146
+         default "lilygo_s3_amoled_175" if MUSE_BOARD_LILYGO_S3_AMOLED_175
++        default "tds3_pdm" if MUSE_BOARD_TDS3_PDM
+         default "lilygo_t_embed_cc1101" if MUSE_BOARD_LILYGO_T_EMBED_CC1101
+         default "esp_mosaico" if MUSE_BOARD_ESP_MOSAICO
+         default "dfrobot_unihiker_k10" if MUSE_BOARD_DFROBOT_UNIHIKER_K10
+--- a/esp32/components/muse/CMakeLists.txt
++++ b/esp32/components/muse/CMakeLists.txt
+@@ -232,6 +232,8 @@
+         list(APPEND srcs "boards/board_waveshare_s3_146.c" "boards/muse_lcd_bands.c")
+     elseif(CONFIG_MUSE_BOARD_LILYGO_S3_AMOLED_175)
+         list(APPEND srcs "boards/board_lilygo_s3_amoled_175.c" "boards/muse_lcd_bands.c")
++    elseif(CONFIG_MUSE_BOARD_TDS3_PDM)
++        list(APPEND srcs "boards/board_tds3_pdm.c")
+     elseif(CONFIG_MUSE_BOARD_LILYGO_T_EMBED_CC1101)
+         list(APPEND srcs "boards/board_lilygo_t_embed_cc1101.c")
+     elseif(CONFIG_MUSE_BOARD_ESP_MOSAICO)
+--- a/esp32/tools/muse/board.sh
++++ b/esp32/tools/muse/board.sh
+@@ -14,7 +14,7 @@
+ # limitations under the License.
+ 
+ # Build or flash Home Link for one board, or print its build directory (dir):
+-#   tools/muse/board.sh build|flash|dir <k10|s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|mosaico-video|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|cardputer-v11|atoms3|voices3r|stopwatch|stopwatch-video|triviapod|l2|xiao147|xiao-amoled-205|xiao-amoled-175|xiao-amoled-216|cores3|cores3lite|stackchan|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|echoear|esp-vocat-1.2|p4lcd35|p4lcd43|tab5|rorolee|lcd19|smartring-plus|s3lcd35|wg1200|opengnd-sku01> [serial|port]
++#   tools/muse/board.sh build|flash|dir <k10|s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tds3|tembed-cc1101|mosaico|mosaico-video|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|cardputer-v11|atoms3|voices3r|stopwatch|stopwatch-video|triviapod|l2|xiao147|xiao-amoled-205|xiao-amoled-175|xiao-amoled-216|cores3|cores3lite|stackchan|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|echoear|esp-vocat-1.2|p4lcd35|p4lcd43|tab5|rorolee|lcd19|smartring-plus|s3lcd35|wg1200|opengnd-sku01> [serial|port]
+ # Logs: muse_build.log and muse_flash.log in the build directory. flash finds
+ # the board's port by its USB device (tools/muse/ports.py); with several of a
+ # kind attached, pass the one's USB serial number (the MAC on native USB) or its
+@@ -51,7 +51,7 @@
+ # ESP-Iris System Update bundle, never esptool (devices/README.md).
+ set -uo pipefail
+ umask 077   # build outputs, logs and images hold the SDK token: private
+-cmd=${1:?build|flash|dir}; board=${2:?k10|s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|mosaico-video|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|cardputer-v11|atoms3|voices3r|stopwatch|stopwatch-video|triviapod|l2|xiao147|xiao-amoled-205|xiao-amoled-175|xiao-amoled-216|cores3|cores3lite|stackchan|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|echoear|esp-vocat-1.2|p4lcd35|p4lcd43|tab5|rorolee|lcd19|smartring-plus|s3lcd35|wg1200|opengnd-sku01}
++cmd=${1:?build|flash|dir}; board=${2:?k10|s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tds3|tembed-cc1101|mosaico|mosaico-video|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|cardputer-v11|atoms3|voices3r|stopwatch|stopwatch-video|triviapod|l2|xiao147|xiao-amoled-205|xiao-amoled-175|xiao-amoled-216|cores3|cores3lite|stackchan|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|echoear|esp-vocat-1.2|p4lcd35|p4lcd43|tab5|rorolee|lcd19|smartring-plus|s3lcd35|wg1200|opengnd-sku01}
+ root=$(cd "$(dirname "$0")/../.." && pwd)
+ case $board in
+     s3)      profile=waveshare-s3-175c;    target=esp32s3 ;;
+@@ -68,6 +68,7 @@
+     143c)    profile=waveshare-s3-143c;    target=esp32s3 ;;
+     143)     profile=waveshare-s3-143;     target=esp32s3 ;;
+     lilygo175) profile=lilygo-s3-amoled-175; target=esp32s3 ;;
++    tds3) profile=tds3-pdm; target=esp32s3 ;;
+     tembed-cc1101) profile=lilygo-t-embed-cc1101; target=esp32s3 ;;
+     146)     profile=waveshare-s3-146;     target=esp32s3 ;;
+     # ESP-Mosaico: ESP-IDF master (IDF_EXPORT_S31, default ~/.espressif/esp-idf-s31).
+--- /dev/null
++++ b/esp32/devices/sdkconfig.muse-tds3-pdm
+@@ -0,0 +1,54 @@
++# Copyright (c) Meta Platforms, Inc. and affiliates.
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++# T-Display-S3 1.9: ESP32-S3, 16 MB flash, 8 MB octal PSRAM, native USB Serial/JTAG.
++# Load last, after sdkconfig.muse.
++CONFIG_IDF_TARGET="esp32s3"
++CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-tds3-pdm"
++CONFIG_MUSE_DEVICE_MODEL_NAME="T-Display-S3 1.9"
++CONFIG_MUSE_BOARD_TDS3_PDM=y
++CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
++CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
++
++CONFIG_SPIRAM=y
++CONFIG_SPIRAM_MODE_OCT=y
++CONFIG_SPIRAM_SPEED_80M=y
++CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
++CONFIG_SPIRAM_RODATA=y
++CONFIG_SPIRAM_XIP_FROM_PSRAM=y
++CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y
++CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
++CONFIG_ESP32S3_DATA_CACHE_64KB=y
++CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
++
++CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2
++CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
++CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
++CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
++# CONFIG_SPIRAM_IGNORE_NOTFOUND is not set
++CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
++
++# No light sleep yet: bring-up runs without PM until verified on hardware.
++# CONFIG_PM_ENABLE is not set
++# CONFIG_FREERTOS_USE_TICKLESS_IDLE is not set
++
++# 由 T-Embed 記憶體設定改寫。預設只啟動顯示，麥克風需核線才開。
++CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
++CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
++CONFIG_HOMEHUB_BUTTON_GPIO=14
++CONFIG_MUSE_CJK_FONT=y
++CONFIG_MUSE_CJK_FONT_NOTO_TC=y
++# CONFIG_MUSE_TDS3_PDM is not set
++# CONFIG_MUSE_REALTIME_VOICE is not set
++# CONFIG_MUSE_WAKEWORD_ENABLE is not set

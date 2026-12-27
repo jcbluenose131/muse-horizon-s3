@@ -1,0 +1,41 @@
+name: Host CI (ASan/UBSan + Secret Audit)
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  secret-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run strict public clean-room secret audit
+        run: python3 tools/secret_audit.py --strict
+
+  host-unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and run Host C unit tests with ASan + UBSan
+        run: |
+          mkdir -p /tmp/ci-out
+          gcc -Wall -Werror -O1 -fsanitize=address,undefined -Ifirmware/src tests/booktest.c -o /tmp/ci-out/booktest -lm
+          /tmp/ci-out/booktest
+          if [ -f tests/test_tuantuan_rle.c ]; then
+            gcc -Wall -Werror -O1 -fsanitize=address,undefined -Ifirmware/src tests/test_tuantuan_rle.c -o /tmp/ci-out/test_tuantuan_rle -lm
+            /tmp/ci-out/test_tuantuan_rle
+          fi
+          if [ -f tests/test_space_and_rle.c ]; then
+            gcc -Wall -Werror -O1 -fsanitize=address,undefined -Ifirmware/src tests/test_space_and_rle.c -o /tmp/ci-out/test_space_and_rle -lm
+            /tmp/ci-out/test_space_and_rle
+          fi
+          if [ -f tests/test_ww_dtw.c ]; then
+            gcc -Wall -Werror -O1 -fsanitize=address,undefined -Ifirmware/src tests/test_ww_dtw.c -o /tmp/ci-out/test_ww_dtw -lm
+            /tmp/ci-out/test_ww_dtw
+          fi
+          if [ -f tests/test_bridge_security.c ]; then
+            gcc -Wall -Werror -O1 -fsanitize=address,undefined -Ifirmware/src tests/test_bridge_security.c -o /tmp/ci-out/test_bridge_security -lm
+            /tmp/ci-out/test_bridge_security
+          fi
