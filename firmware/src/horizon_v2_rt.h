@@ -62,9 +62,11 @@ bool hv2_translate_key(int cmd);
 bool hv2_lv_market_tick(int64_t ms, time_t utc, bool force);
 bool hv2_market_key(int cmd);
 bool hv2_market_wants_fetch(int64_t ms);
+void hv2_market_mark_dispatched(void);
 void hv2_market_fetch_sync(void);
 bool hv2_lv_space_tick(int64_t ms, time_t utc, bool force);
 bool hv2_space_key(int cmd);
+bool hv2_space_has_multi_slots(void);
 bool hv2_space_step_bottom(int dir); /* +1 single-click next, -1 double-click prev */
 bool hv2_space_handle_bottom_short(void);
 bool hv2_lv_bridge_tick(int64_t ms, bool force);

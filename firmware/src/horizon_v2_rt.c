@@ -136,6 +136,8 @@ static mkt_cfg_t s_mkt;
 static time_t s_mkt_updated_utc;
 static int64_t s_mkt_next_fetch_ms = 14000;
 static atomic_bool s_mkt_force_fetch;
+static atomic_bool s_mkt_fetching;
+static uint32_t s_mkt_fetch_seq;
 static char s_mkt_err[32];
 
 /* FW-08 CRITICAL: Parse BOTH JSON numbers AND JSON strings ("0", "1", "2", "true", etc.) */
@@ -587,7 +589,7 @@ bool hv2_tt_home_tick(int64_t ms, time_t utc, int place, int temp_c, int humid, 
                 lv_label_set_text(s_tt_sub_lbl, b);
                 lv_obj_set_style_text_color(s_tt_sub_lbl, lv_color_hex(0xFFBE61), 0);
             } else {
-                snprintf(b, sizeof(b), "%s · %s", city_name ? city_name : "", tt_mood_zh(cur_st));
+                snprintf(b, sizeof(b), "%s | %s", city_name ? city_name : "", tt_mood_zh(cur_st));
                 lv_label_set_text(s_tt_sub_lbl, b);
                 lv_obj_set_style_text_color(s_tt_sub_lbl, lv_color_hex(0xA5CFF9), 0);
             }
@@ -611,7 +613,7 @@ bool hv2_tt_home_tick(int64_t ms, time_t utc, int place, int temp_c, int humid, 
                          cn[(place + 1) % 3], h1.tm_hour, h1.tm_min,
                          cn[(place + 2) % 3], h2.tm_hour, h2.tm_min);
                 lv_label_set_text(s_tt_city_lbl, box_txt);
-                snprintf(mq, sizeof(mq), "右上:換城/長按空間  右下:換頁/雙擊上頁");
+                snprintf(mq, sizeof(mq), "右上:換城/長按空間  右下:換頁/雙擊上頁/長按回首頁");
                 lv_obj_set_style_text_color(s_tt_hint_lbl, lv_color_hex(0x73ECD4), 0);
             }
         } else {
@@ -620,7 +622,7 @@ bool hv2_tt_home_tick(int64_t ms, time_t utc, int place, int temp_c, int humid, 
             lv_label_set_text(s_tt_sec_lbl, "");
             lv_label_set_text(s_tt_sub_lbl, "連線中...");
             lv_label_set_text(s_tt_city_lbl, "同步時間與氣象中");
-            snprintf(mq, sizeof(mq), "右上:換城/長按空間  右下:換頁/雙擊上頁");
+            snprintf(mq, sizeof(mq), "右上:換城/長按空間  右下:換頁/雙擊上頁/長按回首頁");
         }
         /* Only touch circular marquee text when changed so scroll animation never stutters! */
         if (strcmp(mq, s_tt_last_marquee) != 0) {
@@ -1015,13 +1017,21 @@ bool hv2_lv_space_tick(int64_t ms, time_t utc, bool force)
 
     if (s->mode == SPACE_MODE_LIST && n > 0) {
         bool at_last = ((int)s->cursor + 1 >= n);
-        lv_page_set_footer("右上:勾選/遮罩", at_last ? "右下:下一頁(雙擊上)" : "右下:下一項(雙擊上)");
+        lv_page_set_footer(hv2_space_has_multi_slots() ? "右上:勾選/雙擊切槽" : "右上:勾選/長按遮罩",
+                           at_last ? "右下:下一頁/雙擊上" : "右下:下一項/雙擊上");
     } else {
         char lf[40];
         snprintf(lf, sizeof(lf), "右上:%s/遮罩", s->top_act[0] ? s->top_act : "切槽");
-        lv_page_set_footer(lf, "右下:下一頁");
+        lv_page_set_footer(lf, "右下:下一頁/雙擊上");
     }
     return true;
+}
+
+bool hv2_space_has_multi_slots(void)
+{
+    int cnt = 0;
+    for (int i = 0; i < SPACE_MAX_SLOTS; i++) if (s_space.slots[i].active) cnt++;
+    return cnt > 1;
 }
 
 bool hv2_space_step_bottom(int dir)
@@ -1038,7 +1048,14 @@ bool hv2_space_handle_bottom_short(void)
 
 bool hv2_space_key(int cmd)
 {
-    /* cmd: 2=top short, 3=top long */
+    /* cmd: 2=top short, 3=top long, 6=top double-click (always switch slot!) */
+    if (cmd == 6) {
+        if (space_next_slot(&s_space)) {
+            save_blob_nvs("hor_space", "store2", &s_space, sizeof(s_space));
+            return true;
+        }
+        return false;
+    }
     if (cmd == 3) {
         char act[32]; int idx = -1;
         space_handle_button(&s_space, 2, act, sizeof(act), &idx);
@@ -1104,8 +1121,15 @@ bool hv2_lv_bridge_tick(int64_t ms, bool force)
 
 bool hv2_market_wants_fetch(int64_t ms)
 {
-    if (atomic_exchange(&s_mkt_force_fetch, false)) return true;
+    /* Peek only! Caller calls hv2_market_mark_dispatched() ONLY once task starts (never drops user clicks!) */
+    if (atomic_load(&s_mkt_force_fetch)) return true;
     return ms >= s_mkt_next_fetch_ms;
+}
+
+void hv2_market_mark_dispatched(void)
+{
+    atomic_store(&s_mkt_force_fetch, false);
+    atomic_store(&s_mkt_fetching, true);
 }
 
 typedef struct { char *buf; size_t used, cap; } mkt_http_ctx_t;
@@ -1198,10 +1222,12 @@ void hv2_market_fetch_sync(void)
         }
     }
     free(resp);
+    atomic_store(&s_mkt_fetching, false);
     if (parsed > 0) {
         s_mkt_updated_utc = time(NULL);
+        s_mkt_fetch_seq++;
         s_mkt_err[0] = 0;
-        ESP_LOGI(V2TAG, "HORIZON MARKET OK %d/%d", parsed, cnt);
+        ESP_LOGI(V2TAG, "HORIZON MARKET OK %d/%d seq=%u", parsed, cnt, (unsigned)s_mkt_fetch_seq);
     } else {
         s_mkt_next_fetch_ms = now_ms + 30000; /* retry in 30s if transient fail */
     }
@@ -1210,21 +1236,24 @@ void hv2_market_fetch_sync(void)
 bool hv2_lv_market_tick(int64_t ms, time_t utc, bool force)
 {
     if (hv2_needs_ram_yield()) { hv2_lv_page_hide(); return false; }
-    bool need_draw = force || !s_lv_root || s_lv_kind != 5 || (ms - s_lv_last_ms >= 1000);
+    bool fetching = atomic_load(&s_mkt_fetching) || atomic_load(&s_mkt_force_fetch);
+    bool need_draw = force || fetching || !s_lv_root || s_lv_kind != 5 || (ms - s_lv_last_ms >= 1000);
     if (!need_draw) return true;
     s_lv_last_ms = ms;
 
     bool stale = (s_mkt_updated_utc > 0 && utc > 1700000000 && utc > s_mkt_updated_utc + 1800);
-    if (!lv_page_ensure(5, stale ? 0x95465C : 0x163A5F)) return false;
+    if (!lv_page_ensure(5, fetching ? 0x1E4D7B : (stale ? 0x95465C : 0x163A5F))) return false;
     lv_hide_all_modes();
 
     char hdr[64], src[32], line[128];
     snprintf(hdr, sizeof(hdr), "全球財經行情%s 03/10", stale ? " [過期]" : "");
     lv_label_set_text(s_lv_hdr, hdr);
-    if (s_mkt_updated_utc > 1700000000) {
+    if (fetching) {
+        snprintf(src, sizeof(src), "更新中...");
+    } else if (s_mkt_updated_utc > 1700000000) {
         time_t loc = s_mkt_updated_utc + 7 * 3600;
         struct tm h; gmtime_r(&loc, &h);
-        snprintf(src, sizeof(src), "TV %02d:%02d", h.tm_hour, h.tm_min);
+        snprintf(src, sizeof(src), "TV %02d:%02d:%02d", h.tm_hour, h.tm_min, h.tm_sec);
     } else if (s_mkt_err[0]) {
         snprintf(src, sizeof(src), "%s", s_mkt_err);
     } else {
@@ -1249,14 +1278,16 @@ bool hv2_lv_market_tick(int64_t ms, time_t utc, bool force)
         }
         lv_label_set_text(s_lv_row_lbl[i], line);
     }
-    lv_page_set_footer("右上:立即重整報價", "右下:下一頁");
+    lv_page_set_footer(fetching ? "TradingView 重整中..." : "右上:重整報價", "右下:下一頁/雙擊上");
     return true;
 }
 
 bool hv2_market_key(int cmd)
 {
     if (cmd == 2) {
+        atomic_store(&s_mkt_fetching, true);
         atomic_store(&s_mkt_force_fetch, true);
+        ESP_LOGI(V2TAG, "HORIZON MARKET MANUAL REFRESH REQUESTED");
         return true;
     }
     return false;
@@ -1902,7 +1933,7 @@ bool hv2_console_cmd(const char *line)
     if (!strcmp(line, "chat.demo")) {
         portENTER_CRITICAL(&s_lock);
         str_copy_z(s_chat_user, sizeof(s_chat_user), "台北明天需要帶傘嗎？");
-        str_copy_z(s_chat_reply, sizeof(s_chat_reply), "要帶傘，午後降雨機率 70%，氣溫 19~24°C，建議帶折疊傘。");
+        str_copy_z(s_chat_reply, sizeof(s_chat_reply), "要帶傘，午後降雨機率 70%，氣溫 19~24C，建議帶折疊傘。");
         str_copy_z(s_chat_state, sizeof(s_chat_state), "已回覆");
         s_chat_offset = 0;
         portEXIT_CRITICAL(&s_lock);
@@ -1956,6 +1987,11 @@ bool hv2_console_cmd(const char *line)
         printf("HV2 SPACE_GET %s\n", txt ? txt : "NULL"); fflush(stdout);
         if (txt) free(txt);
         if (res) cJSON_Delete(res);
+        return true;
+    }
+    if (!strcmp(line, "mkt.refresh")) {
+        hv2_market_key(2);
+        printf("HV2 MKT_REFRESH ARMED seq=%u\n", (unsigned)s_mkt_fetch_seq); fflush(stdout);
         return true;
     }
     if (!strcmp(line, "hv2.clear_demo")) {

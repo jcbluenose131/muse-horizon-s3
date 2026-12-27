@@ -377,7 +377,11 @@ void hv2_i4_line(int x0, int y0, int x1, int y1, int color) {
 
 static atomic_bool live_cover;
 static atomic_int live_cmd;
-static atomic_llong s_bot_pending_ms; /* FW-01: 280ms double-click detector for Prev Page / Prev Item */
+/* v3.1 Bulletproof 2-button state machine (zero missed double-clicks, instant-hold Home!) */
+static atomic_bool  s_bot_down;
+static atomic_llong s_bot_pending_ms;
+static atomic_bool  s_top_down;
+static atomic_llong s_top_pending_ms;
 static lv_obj_t *live_strips[5];
 static uint8_t *indexed_s[5];
 static atomic_bool meteo_active;
@@ -502,11 +506,17 @@ bool h225_panel(bool idle, bool available) {
     ensure_sntp_started();
     int64_t ms = esp_timer_get_time() / 1000;
 
-    /* Flush pending bottom-right single-click if 280ms double-click window elapsed */
-    int64_t pend = atomic_load(&s_bot_pending_ms);
-    if (pend > 0 && ms - pend >= 280) {
-        if (atomic_compare_exchange_strong(&s_bot_pending_ms, &pend, 0)) {
+    /* Flush pending bottom-right single-click ONLY when finger is NOT holding down for 2nd click! */
+    int64_t bpend = atomic_load(&s_bot_pending_ms);
+    if (bpend > 0 && !atomic_load(&s_bot_down) && ms - bpend >= 340) {
+        if (atomic_compare_exchange_strong(&s_bot_pending_ms, &bpend, 0)) {
             atomic_store(&live_cmd, 1);
+        }
+    }
+    int64_t tpend = atomic_load(&s_top_pending_ms);
+    if (tpend > 0 && !atomic_load(&s_top_down) && ms - tpend >= 320) {
+        if (atomic_compare_exchange_strong(&s_top_pending_ms, &tpend, 0)) {
+            atomic_store(&live_cmd, 2);
         }
     }
 
@@ -608,7 +618,8 @@ bool h225_panel(bool idle, bool available) {
             hv2_tt_home_hide();
             hv2_lv_page_hide();
             free_i4_panel();
-            if (esp_get_free_heap_size() > 54000) {
+            if (esp_get_free_heap_size() > 46000) {
+                hv2_market_mark_dispatched();
                 atomic_store(&meteo_active, true);
                 if (xTaskCreate(mkt225, "mkt", 8192, NULL, 2, NULL) != pdPASS) {
                     atomic_store(&meteo_active, false);
@@ -737,21 +748,45 @@ bool h225_panel(bool idle, bool available) {
 }
 
 unsigned h225_panel_keys(unsigned ev, bool allow) {
-    static int pressed;
+    /* v3.1 Bulletproof Global 2-Button State Machine:
+     *   - Bottom-Right (ev 4/8) = 100% GLOBAL NAVIGATION on EVERY page:
+     *       * Single-click  -> Next Page (or List Next Item)
+     *       * Double-click  -> INSTANT on 2nd press-down (<=420ms) -> Prev Page (or List Prev Item)!
+     *       * Hold >=600ms  -> INSTANT while held -> Companion Home (Page 0)!
+     *   - Top-Right (ev 1/2) = 100% PAGE ACTION:
+     *       * Short-click   -> Page primary action (Check / Refresh Market / Switch Lang / Start-Pause)
+     *       * Double-click  -> On Page 3 (Muse Space w/ >1 slots) -> Switch Slot 0/1/2!
+     *       * Hold >=650ms  -> Secondary action (Home->Space, Space->Privacy, Timer->Reset, PDM->PTT)
+     *   - Both Buttons together -> Official Settings MENU (brightness, etc.)
+     */
+    static int pressed;        /* 0=idle, 1=top, 4=bot, -1=cancelled, -2=pdm combo, -3=swallow release */
     static int64_t when;
     int64_t ms = esp_timer_get_time() / 1000;
     if (ev & 5) {
         muse_state_set_asleep(false);
         muse_state_poke();
     }
-    /* When official Settings MENU is already open, let its buttons navigate normally */
     if (muse_menu_is_open()) {
         pressed = 0;
+        atomic_store(&s_bot_down, false);
+        atomic_store(&s_top_down, false);
         atomic_store(&s_bot_pending_ms, 0);
+        atomic_store(&s_top_pending_ms, 0);
         return ev;
     }
+
     if (pressed) {
         if (!allow) pressed = -1;
+        /* Both buttons pressed within 150ms -> open official Settings MENU! */
+        if ((pressed == 4 && (ev & 1) && ms - when <= 150) ||
+            (pressed == 1 && (ev & 4) && ms - when <= 150)) {
+            pressed = 0;
+            atomic_store(&s_bot_down, false);
+            atomic_store(&s_top_down, false);
+            atomic_store(&s_bot_pending_ms, 0);
+            atomic_store(&s_top_pending_ms, 0);
+            return (ev & ~3u) | 4u; /* pass AUX press cleanly to MENU */
+        }
 #if CONFIG_MUSE_TDS3_PDM
         if (pressed == 4 && (ev & 1)) {
             atomic_store(&live_cmd, 3);
@@ -759,48 +794,87 @@ unsigned h225_panel_keys(unsigned ev, bool allow) {
             return ev & ~15u;
         }
         if (pressed == -2) {
-            if (ev & 8) pressed = 0;
+            if (ev & 8) { pressed = 0; atomic_store(&s_bot_down, false); }
             return ev & ~15u;
         }
         if (pressed == 1 && (ev & 4)) pressed = -1;
         if (pressed == 1 && ms - when >= 650 && !(ev & 10)) {
             pressed = 0;
+            atomic_store(&s_top_down, false);
             atomic_store(&live_cmd, 9);
             return (ev & ~15u) | 1u;
         }
 #endif
-        if (ev & 10) {
-            if (pressed > 0) {
-                bool longpress = ms - when > 650;
-#if CONFIG_MUSE_TDS3_PDM
-                if (pressed == 1 && longpress) { pressed = 0; return ev & ~15u; }
+        /* INSTANT-HOLD triggers while button is still held down (immediate visual feedback!) */
+        if (pressed == 4 && ms - when >= 600 && !(ev & 8)) {
+            atomic_store(&s_bot_pending_ms, 0);
+            atomic_store(&live_cmd, 4); /* INSTANT Home! */
+            pressed = -3;               /* swallow matching release */
+            return ev & ~15u;
+        }
+#if !CONFIG_MUSE_TDS3_PDM
+        if (pressed == 1 && ms - when >= 650 && !(ev & 2)) {
+            atomic_store(&s_top_pending_ms, 0);
+            atomic_store(&live_cmd, 3); /* INSTANT Top-Long! */
+            pressed = -3;               /* swallow matching release */
+            return ev & ~15u;
+        }
 #endif
-                if (pressed == 4) {
-                    if (longpress) {
-                        atomic_store(&s_bot_pending_ms, 0);
-                        atomic_store(&live_cmd, 4); /* Bottom long -> Home */
-                    } else {
-                        int64_t prev = atomic_exchange(&s_bot_pending_ms, 0);
-                        if (prev > 0 && ms - prev <= 280) {
-                            atomic_store(&live_cmd, 5); /* FW-01: Double-click -> Prev Page / Prev Item! */
-                        } else {
-                            atomic_store(&s_bot_pending_ms, ms); /* Arm 280ms single-click window */
-                        }
-                    }
+        if (ev & 10) {
+            if (ev & 8) atomic_store(&s_bot_down, false);
+            if (ev & 2) atomic_store(&s_top_down, false);
+            if (pressed == 4) {
+                /* Short bottom release: arm 340ms window for possible 2nd press (double-click) */
+                atomic_store(&s_bot_pending_ms, ms);
+            } else if (pressed == 1) {
+                /* Short top release: on Page 3 w/ multiple slots allow double-click slot switch; else instant! */
+                if (v2_page == 3 && hv2_space_has_multi_slots()) {
+                    atomic_store(&s_top_pending_ms, ms);
                 } else {
-                    atomic_store(&s_bot_pending_ms, 0);
-                    atomic_store(&live_cmd, longpress ? 3 : 2);
+                    atomic_store(&live_cmd, 2);
                 }
             }
             pressed = 0;
         }
         return ev & ~15u;
     }
+
     if (!allow) return ev;
-    /* Only open official Settings MENU when BOTH orange buttons are pressed together */
-    if ((ev & 5) == 5) { atomic_store(&s_bot_pending_ms, 0); return (ev & ~3u); }
-    if (ev & 4) { pressed = 4; when = ms; return ev & ~15u; }
-    if (ev & 1) { pressed = 1; when = ms; return ev & ~15u; }
+    if ((ev & 5) == 5) {
+        atomic_store(&s_bot_pending_ms, 0);
+        atomic_store(&s_top_pending_ms, 0);
+        return (ev & ~3u);
+    }
+
+    /* Bottom-Right Press-Down (ev & 4) */
+    if (ev & 4) {
+        atomic_store(&s_bot_down, true);
+        int64_t prev = atomic_exchange(&s_bot_pending_ms, 0);
+        if (prev > 0 && ms - prev <= 420) {
+            /* INSTANT PRESS-DOWN DOUBLE-CLICK -> Prev Page / Prev Item! */
+            atomic_store(&live_cmd, 5);
+            pressed = -3; /* swallow release of 2nd click */
+            return ev & ~15u;
+        }
+        pressed = 4;
+        when = ms;
+        return ev & ~15u;
+    }
+
+    /* Top-Right Press-Down (ev & 1) */
+    if (ev & 1) {
+        atomic_store(&s_top_down, true);
+        int64_t prev = atomic_exchange(&s_top_pending_ms, 0);
+        if (prev > 0 && ms - prev <= 400 && v2_page == 3) {
+            /* INSTANT TOP DOUBLE-CLICK on Muse Space -> Switch Slot! */
+            atomic_store(&live_cmd, 6);
+            pressed = -3;
+            return ev & ~15u;
+        }
+        pressed = 1;
+        when = ms;
+        return ev & ~15u;
+    }
     return ev;
 }
 '''
