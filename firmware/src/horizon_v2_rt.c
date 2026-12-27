@@ -83,7 +83,10 @@ static lv_obj_t *s_lv_bar;
 static lv_obj_t *s_lv_hdr;
 static lv_obj_t *s_lv_src;
 static lv_obj_t *s_lv_body;
-static lv_obj_t *s_lv_foot;
+static lv_obj_t *s_lv_rows[SPACE_MAX_ITEMS];
+static lv_obj_t *s_lv_row_lbl[SPACE_MAX_ITEMS];
+static lv_obj_t *s_lv_foot_l;
+static lv_obj_t *s_lv_foot_r;
 static int s_lv_kind; /* 0=none, 1=space, 2=bridge, 3=chat, 4=translate */
 static int64_t s_lv_last_ms;
 
@@ -303,17 +306,21 @@ bool hv2_tt_home_tick(int64_t ms, time_t utc, int place, int temp_c, int humid, 
         lv_obj_set_style_text_color(s_tt_sec_lbl, lv_color_hex(0xFFBE61), 0);
 
         s_tt_sub_lbl = lv_label_create(s_tt_root);
-        lv_obj_set_pos(s_tt_sub_lbl, 10, 92);
+        lv_obj_set_pos(s_tt_sub_lbl, 8, 92);
+        lv_obj_set_width(s_tt_sub_lbl, 166);
+        lv_label_set_long_mode(s_tt_sub_lbl, LV_LABEL_LONG_MODE_CLIP);
         lv_obj_set_style_text_font(s_tt_sub_lbl, cjk, 0);
         lv_obj_set_style_text_color(s_tt_sub_lbl, lv_color_hex(0xA5CFF9), 0);
 
         s_tt_city_lbl = lv_label_create(s_tt_root);
-        lv_obj_set_pos(s_tt_city_lbl, 10, 118);
+        lv_obj_set_pos(s_tt_city_lbl, 8, 118);
+        lv_obj_set_width(s_tt_city_lbl, 166);
+        lv_label_set_long_mode(s_tt_city_lbl, LV_LABEL_LONG_MODE_CLIP);
         lv_obj_set_style_text_font(s_tt_city_lbl, cjk, 0);
         lv_obj_set_style_text_color(s_tt_city_lbl, lv_color_hex(0x88B2DC), 0);
 
         s_tt_hint_lbl = lv_label_create(s_tt_root);
-        lv_obj_set_pos(s_tt_hint_lbl, 10, 145);
+        lv_obj_set_pos(s_tt_hint_lbl, 8, 146);
         lv_obj_set_style_text_font(s_tt_hint_lbl, cjk, 0);
         lv_obj_set_style_text_color(s_tt_hint_lbl, lv_color_hex(0x73ECD4), 0);
 
@@ -396,9 +403,9 @@ bool hv2_tt_home_tick(int64_t ms, time_t utc, int place, int temp_c, int humid, 
             snprintf(b, sizeof(b), "%02d", h.tm_sec);
             lv_label_set_text(s_tt_sec_lbl, b);
             if (wx_fresh) {
-                snprintf(b, sizeof(b), "%02d/%02d  %dC  %d%%", h.tm_mon + 1, h.tm_mday, temp_c, humid);
+                snprintf(b, sizeof(b), "%02d/%02d %dC %d%%", h.tm_mon + 1, h.tm_mday, temp_c, humid);
             } else {
-                snprintf(b, sizeof(b), "%02d/%02d  氣象更新中", h.tm_mon + 1, h.tm_mday);
+                snprintf(b, sizeof(b), "%02d/%02d 氣象更新中", h.tm_mon + 1, h.tm_mday);
             }
             lv_label_set_text(s_tt_sub_lbl, b);
 
@@ -407,7 +414,7 @@ bool hv2_tt_home_tick(int64_t ms, time_t utc, int place, int temp_c, int humid, 
             struct tm h1, h2;
             gmtime_r(&t1, &h1); gmtime_r(&t2, &h2);
             static const char *cn[3] = { "胡志明", "臺北", "東京" };
-            snprintf(b, sizeof(b), "%s %02d:%02d %s %02d:%02d",
+            snprintf(b, sizeof(b), "%s%02d:%02d %s%02d:%02d",
                      cn[(place + 1) % 3], h1.tm_hour, h1.tm_min,
                      cn[(place + 2) % 3], h2.tm_hour, h2.tm_min);
             lv_label_set_text(s_tt_city_lbl, b);
@@ -499,10 +506,33 @@ void hv2_lv_page_hide(void)
     if (s_lv_root) {
         lv_obj_delete(s_lv_root);
         s_lv_root = NULL;
-        s_lv_bar = s_lv_hdr = s_lv_src = s_lv_body = s_lv_foot = NULL;
+        s_lv_bar = s_lv_hdr = s_lv_src = s_lv_body = s_lv_foot_l = s_lv_foot_r = NULL;
+        for (int i = 0; i < SPACE_MAX_ITEMS; i++) {
+            s_lv_rows[i] = NULL;
+            s_lv_row_lbl[i] = NULL;
+        }
     }
     s_lv_kind = 0;
     s_lv_last_ms = 0;
+}
+
+static void lv_rows_set_visible(bool show_rows)
+{
+    if (!s_lv_root) return;
+    if (show_rows) {
+        lv_obj_add_flag(s_lv_body, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_remove_flag(s_lv_body, LV_OBJ_FLAG_HIDDEN);
+        for (int i = 0; i < SPACE_MAX_ITEMS; i++) {
+            if (s_lv_rows[i]) lv_obj_add_flag(s_lv_rows[i], LV_OBJ_FLAG_HIDDEN);
+        }
+    }
+}
+
+static void lv_page_set_footer(const char *left, const char *right)
+{
+    if (s_lv_foot_l) lv_label_set_text(s_lv_foot_l, left ? left : "");
+    if (s_lv_foot_r) lv_label_set_text(s_lv_foot_r, right ? right : "");
 }
 
 static bool lv_page_ensure(int kind, uint32_t bar_hex)
@@ -529,6 +559,8 @@ static bool lv_page_ensure(int kind, uint32_t bar_hex)
 
         s_lv_hdr = lv_label_create(s_lv_bar);
         lv_obj_set_pos(s_lv_hdr, 8, 4);
+        lv_obj_set_width(s_lv_hdr, 224);
+        lv_label_set_long_mode(s_lv_hdr, LV_LABEL_LONG_MODE_DOTS);
         lv_obj_set_style_text_font(s_lv_hdr, cjk, 0);
         lv_obj_set_style_text_color(s_lv_hdr, lv_color_hex(0xFFF7DE), 0);
 
@@ -538,17 +570,41 @@ static bool lv_page_ensure(int kind, uint32_t bar_hex)
         lv_obj_set_style_text_color(s_lv_src, lv_color_hex(0xFFBE61), 0);
 
         s_lv_body = lv_label_create(s_lv_root);
-        lv_obj_set_pos(s_lv_body, 10, 34);
+        lv_obj_set_pos(s_lv_body, 10, 32);
         lv_obj_set_width(s_lv_body, 300);
         lv_label_set_long_mode(s_lv_body, LV_LABEL_LONG_MODE_WRAP);
         lv_obj_set_style_text_font(s_lv_body, cjk, 0);
-        lv_obj_set_style_text_line_space(s_lv_body, 5, 0);
+        lv_obj_set_style_text_line_space(s_lv_body, 4, 0);
         lv_obj_set_style_text_color(s_lv_body, lv_color_hex(0xFFF7DE), 0);
 
-        s_lv_foot = lv_label_create(s_lv_root);
-        lv_obj_set_pos(s_lv_foot, 10, 146);
-        lv_obj_set_style_text_font(s_lv_foot, cjk, 0);
-        lv_obj_set_style_text_color(s_lv_foot, lv_color_hex(0x73ECD4), 0);
+        /* 4 dedicated single-line rows w/ auto-ellipsis (...) & active-row highlight for Muse Space */
+        for (int i = 0; i < SPACE_MAX_ITEMS; i++) {
+            s_lv_rows[i] = lv_obj_create(s_lv_root);
+            lv_obj_remove_style_all(s_lv_rows[i]);
+            lv_obj_set_size(s_lv_rows[i], 308, 25);
+            lv_obj_set_pos(s_lv_rows[i], 6, 31 + i * 27);
+            lv_obj_set_style_radius(s_lv_rows[i], 4, 0);
+            lv_obj_set_style_bg_opa(s_lv_rows[i], LV_OPA_TRANSP, 0);
+            lv_obj_remove_flag(s_lv_rows[i], LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_flag(s_lv_rows[i], LV_OBJ_FLAG_HIDDEN);
+
+            s_lv_row_lbl[i] = lv_label_create(s_lv_rows[i]);
+            lv_obj_set_pos(s_lv_row_lbl[i], 5, 4);
+            lv_obj_set_width(s_lv_row_lbl[i], 298);
+            lv_label_set_long_mode(s_lv_row_lbl[i], LV_LABEL_LONG_MODE_DOTS);
+            lv_obj_set_style_text_font(s_lv_row_lbl[i], cjk, 0);
+            lv_obj_set_style_text_color(s_lv_row_lbl[i], lv_color_hex(0xFFF7DE), 0);
+        }
+
+        s_lv_foot_l = lv_label_create(s_lv_root);
+        lv_obj_align(s_lv_foot_l, LV_ALIGN_BOTTOM_LEFT, 8, -4);
+        lv_obj_set_style_text_font(s_lv_foot_l, cjk, 0);
+        lv_obj_set_style_text_color(s_lv_foot_l, lv_color_hex(0x73ECD4), 0);
+
+        s_lv_foot_r = lv_label_create(s_lv_root);
+        lv_obj_align(s_lv_foot_r, LV_ALIGN_BOTTOM_RIGHT, -8, -4);
+        lv_obj_set_style_text_font(s_lv_foot_r, cjk, 0);
+        lv_obj_set_style_text_color(s_lv_foot_r, lv_color_hex(0xFFBE61), 0);
     }
     lv_obj_set_style_bg_color(s_lv_bar, lv_color_hex(bar_hex), 0);
     s_lv_kind = kind;
@@ -567,17 +623,19 @@ bool hv2_lv_space_tick(int64_t ms, time_t utc, bool force)
     uint32_t bar = s_space.privacy_cover ? 0x232853 : (stale ? 0x95465C : 0x145578);
     if (!lv_page_ensure(1, bar)) return false;
 
-    char hdr[64], body[320], foot[64];
+    char hdr[64], line[128];
     if (s_space.privacy_cover) {
+        lv_rows_set_visible(false);
         snprintf(hdr, sizeof(hdr), "Muse 空間 (%u/3) 隱私遮罩", (unsigned)(s_space.active_slot + 1));
         lv_label_set_text(s_lv_hdr, hdr);
         lv_label_set_text(s_lv_src, "已隱藏");
         lv_label_set_text(s_lv_body, "\n已開啟隱私遮罩保護\n長按右上鍵即可解除顯示");
-        lv_label_set_text(s_lv_foot, "長按右上鍵:解除   右下鍵:下一頁");
+        lv_page_set_footer("長按右上:解除", "右下:下一頁");
         return true;
     }
 
     if (!s->active) {
+        lv_rows_set_visible(false);
         snprintf(hdr, sizeof(hdr), "Muse 空間 (%u/3) 10/11", (unsigned)(s_space.active_slot + 1));
         lv_label_set_text(s_lv_hdr, hdr);
         lv_label_set_text(s_lv_src, "待推送");
@@ -585,37 +643,78 @@ bool hv2_lv_space_tick(int64_t ms, time_t utc, bool force)
                           "目前尚無看板資料\n"
                           "請在手機對 Muse 說「推看板到 S3」\n"
                           "支援：盯盤・進度條・清單・HTML投屏");
-        lv_label_set_text(s_lv_foot, "右上:切頁/長按遮罩  右下:下一頁");
+        lv_page_set_footer("右上:切槽/遮罩", "右下:下一頁");
         return true;
     }
 
-    snprintf(hdr, sizeof(hdr), "%s%s", s->title, stale ? " [已過期]" : "");
+    snprintf(hdr, sizeof(hdr), "%s%s", s->title, stale ? " [過期]" : "");
     lv_label_set_text(s_lv_hdr, hdr);
     lv_label_set_text(s_lv_src, s->source[0] ? s->source : "Muse");
 
-    size_t pos = 0;
-    body[0] = 0;
-    int n = s->item_count > 4 ? 4 : s->item_count;
-    for (int i = 0; i < n && pos + 2 < sizeof(body); i++) {
-        if (s->mode == SPACE_MODE_LIST) {
-            pos += (size_t)snprintf(body + pos, sizeof(body) - pos, "%s%s %s %s\n",
-                                    i == s->cursor ? "▶ " : "  ",
-                                    s->items[i].checked ? "[✓]" : "[ ]",
-                                    s->items[i].label, s->items[i].value);
-        } else if (s->mode == SPACE_MODE_BARS) {
-            pos += (size_t)snprintf(body + pos, sizeof(body) - pos, "%s：%s (%u%%)\n",
-                                    s->items[i].label, s->items[i].value, (unsigned)s->items[i].pct);
-        } else {
-            pos += (size_t)snprintf(body + pos, sizeof(body) - pos, "%s  %s  %s\n",
-                                    s->items[i].label, s->items[i].value, s->items[i].delta);
+    int n = s->item_count > SPACE_MAX_ITEMS ? SPACE_MAX_ITEMS : s->item_count;
+    if (n == 0) {
+        lv_rows_set_visible(false);
+        lv_label_set_text(s_lv_body, "（無細項）");
+    } else {
+        lv_rows_set_visible(true);
+        for (int i = 0; i < SPACE_MAX_ITEMS; i++) {
+            if (i >= n) {
+                lv_obj_add_flag(s_lv_rows[i], LV_OBJ_FLAG_HIDDEN);
+                continue;
+            }
+            lv_obj_remove_flag(s_lv_rows[i], LV_OBJ_FLAG_HIDDEN);
+            bool selected = (s->mode == SPACE_MODE_LIST && i == (int)s->cursor);
+            if (selected) {
+                lv_obj_set_style_bg_color(s_lv_rows[i], lv_color_hex(0x1E4D7B), 0);
+                lv_obj_set_style_bg_opa(s_lv_rows[i], LV_OPA_COVER, 0);
+            } else {
+                lv_obj_set_style_bg_opa(s_lv_rows[i], LV_OPA_TRANSP, 0);
+            }
+
+            if (s->mode == SPACE_MODE_LIST) {
+                const char *chk = s->items[i].checked ? "[" LV_SYMBOL_OK "]" : "[  ]";
+                if (s->items[i].value[0]) {
+                    snprintf(line, sizeof(line), "%s%s %s %s",
+                             selected ? "> " : "  ", chk, s->items[i].label, s->items[i].value);
+                } else {
+                    snprintf(line, sizeof(line), "%s%s %s",
+                             selected ? "> " : "  ", chk, s->items[i].label);
+                }
+                uint32_t col = selected ? 0xFFF7DE : (s->items[i].checked ? 0x73ECD4 : 0xD4E6F8);
+                lv_obj_set_style_text_color(s_lv_row_lbl[i], lv_color_hex(col), 0);
+            } else if (s->mode == SPACE_MODE_BARS) {
+                snprintf(line, sizeof(line), "%s  %s (%u%%)",
+                         s->items[i].label, s->items[i].value, (unsigned)s->items[i].pct);
+                lv_obj_set_style_text_color(s_lv_row_lbl[i], lv_color_hex(0xFFF7DE), 0);
+            } else {
+                snprintf(line, sizeof(line), "%s  %s  %s",
+                         s->items[i].label, s->items[i].value, s->items[i].delta);
+                uint32_t col = s->items[i].color == SPACE_COL_MINT ? 0x73ECD4
+                             : s->items[i].color == SPACE_COL_GOLD ? 0xFFBE61
+                             : s->items[i].color == SPACE_COL_RED  ? 0xFF7950 : 0xFFF7DE;
+                lv_obj_set_style_text_color(s_lv_row_lbl[i], lv_color_hex(col), 0);
+            }
+            lv_label_set_text(s_lv_row_lbl[i], line);
         }
     }
-    lv_label_set_text(s_lv_body, body[0] ? body : "（無細項）");
-    snprintf(foot, sizeof(foot), "右上:%s(長按遮罩)  右下:%s",
-             s->top_act[0] ? s->top_act : "切頁",
-             s->bot_act[0] ? s->bot_act : "下一頁");
-    lv_label_set_text(s_lv_foot, foot);
+
+    if (s->mode == SPACE_MODE_LIST && n > 0) {
+        bool at_last = ((int)s->cursor + 1 >= n);
+        lv_page_set_footer("右上:勾選/遮罩", at_last ? "右下:下一頁" : "右下:下一項");
+    } else {
+        lv_page_set_footer("右上:切槽/遮罩", "右下:下一頁");
+    }
     return true;
+}
+
+bool hv2_space_handle_bottom_short(void)
+{
+    if (space_list_next_or_exit(&s_space)) {
+        save_blob_nvs("hor_space", "store", &s_space, sizeof(s_space));
+        return true; /* stayed on list page, moved cursor down */
+    }
+    save_blob_nvs("hor_space", "store", &s_space, sizeof(s_space));
+    return false; /* at last item or non-list mode -> let runner advance to next page */
 }
 
 bool hv2_space_key(int cmd)
@@ -647,6 +746,7 @@ bool hv2_lv_bridge_tick(int64_t ms, bool force)
     s_lv_last_ms = ms;
 
     if (!lv_page_ensure(2, 0x232853)) return false;
+    lv_rows_set_visible(false);
 
     char hdr[64], body[320];
     snprintf(hdr, sizeof(hdr), "智慧家電橋接 (%u/%d) 11/11", s_bridge.count, BRIDGE_MAX_DEVICES);
@@ -665,7 +765,7 @@ bool hv2_lv_bridge_tick(int64_t ms, bool force)
         for (int i = 0; i < BRIDGE_MAX_DEVICES && shown < 4 && pos + 2 < sizeof(body); i++) {
             if (!s_bridge.dev[i].active) continue;
             pos += (size_t)snprintf(body + pos, sizeof(body) - pos, "%s%s  %s:%u\n",
-                                    i == s_bridge_cursor ? "▶ " : "  ",
+                                    i == s_bridge_cursor ? "> " : "  ",
                                     s_bridge.dev[i].name, s_bridge.dev[i].host, s_bridge.dev[i].port);
             shown++;
         }
@@ -674,7 +774,7 @@ bool hv2_lv_bridge_tick(int64_t ms, bool force)
         }
         lv_label_set_text(s_lv_body, body);
     }
-    lv_label_set_text(s_lv_foot, "右上:切換/長按移除  右下:下一頁");
+    lv_page_set_footer("右上:切換/長按移除", "右下:下一頁");
     return true;
 }
 
@@ -688,6 +788,7 @@ bool hv2_lv_chat_tick(int64_t ms, bool force)
     s_lv_last_ms = ms;
 
     if (!lv_page_ensure(3, 0x1A3D6E)) return false;
+    lv_rows_set_visible(false);
     lv_label_set_text(s_lv_hdr, "Muse 對話視窗  02/11");
     lv_label_set_text(s_lv_src, s_chat_state[0] ? s_chat_state : "待命中");
 
@@ -697,7 +798,7 @@ bool hv2_lv_chat_tick(int64_t ms, bool force)
                           "與 Meta Muse 雲端已連線\n"
                           "・手機對 Muse 下達指令可即時回顯於此\n"
                           "・接上 PDM 麥克風後：長按右上鍵說話");
-        lv_label_set_text(s_lv_foot, "右上:翻頁(PDM長按說話)  右下:下一頁");
+        lv_page_set_footer("右上:續讀/長按說話", "右下:下一頁");
     } else {
         size_t rlen = strlen(s_chat_reply);
         if ((size_t)s_chat_offset >= rlen) s_chat_offset = 0;
@@ -708,7 +809,7 @@ bool hv2_lv_chat_tick(int64_t ms, bool force)
             snprintf(body, sizeof(body), "Muse (續)：%.230s", slice);
         }
         lv_label_set_text(s_lv_body, body);
-        lv_label_set_text(s_lv_foot, rlen > 180 ? "右上:續讀下一段  右下:下一頁" : "右上:重讀/對談  右下:下一頁");
+        lv_page_set_footer(rlen > 180 ? "右上:續讀下一段" : "右上:重讀", "右下:下一頁");
     }
     return true;
 }
@@ -753,6 +854,7 @@ bool hv2_lv_translate_tick(int64_t ms, bool force)
     s_lv_last_ms = ms;
 
     if (!lv_page_ensure(4, 0x165B50)) return false;
+    lv_rows_set_visible(false);
     lv_label_set_text(s_lv_hdr, "即時雙向翻譯  03/11");
     lv_label_set_text(s_lv_src, tr_pair_label(s_tr_pair));
 
@@ -772,7 +874,7 @@ bool hv2_lv_translate_tick(int64_t ms, bool force)
         }
         lv_label_set_text(s_lv_body, body);
     }
-    lv_label_set_text(s_lv_foot, "右上:切換語系(越/日/英)  右下:下一頁");
+    lv_page_set_footer("右上:切換語系", "右下:下一頁");
     return true;
 }
 
@@ -1036,7 +1138,9 @@ cJSON *hv2_handle_command(const char *command, const cJSON *params,
                 if (cJSON_IsNumber(pt)) inc.spark[i] = (uint8_t)pt->valuedouble;
             }
         }
-        if (!space_upsert(&s_space, slot, &inc)) {
+        const cJSON *jfr = cJSON_GetObjectItemCaseSensitive(params, "force_reset");
+        bool force_reset = cJSON_IsTrue(jfr);
+        if (!space_upsert_ex(&s_space, slot, &inc, force_reset)) {
             return mk_err("invalid_params", "slot 0..2 and non-empty title required");
         }
         save_blob_nvs("hor_space", "store", &s_space, sizeof(s_space));
@@ -1045,6 +1149,43 @@ cJSON *hv2_handle_command(const char *command, const cJSON *params,
         muse_state_set_asleep(false);
         muse_state_poke();
         return mk_ok_msg("status", "space_saved");
+    }
+
+    if (strcmp(command, "horizon.space.get") == 0) {
+        const cJSON *js = params ? cJSON_GetObjectItemCaseSensitive(params, "slot") : NULL;
+        int want_slot = cJSON_IsNumber(js) ? (int)js->valuedouble : -1;
+        cJSON *r = cJSON_CreateObject();
+        cJSON_AddBoolToObject(r, "ok", true);
+        cJSON *pl = cJSON_AddObjectToObject(r, "payload");
+        cJSON_AddNumberToObject(pl, "active_slot", s_space.active_slot);
+        cJSON_AddBoolToObject(pl, "privacy_cover", s_space.privacy_cover != 0);
+        cJSON *arr = cJSON_AddArrayToObject(pl, "slots");
+        static const char *mnames[4] = { "kpi", "spark", "bars", "list" };
+        for (int i = 0; i < SPACE_MAX_SLOTS; i++) {
+            if (want_slot >= 0 && i != want_slot) continue;
+            const space_slot_t *s = &s_space.slots[i];
+            if (!s->active) continue;
+            cJSON *so = cJSON_CreateObject();
+            cJSON_AddNumberToObject(so, "slot", i);
+            cJSON_AddStringToObject(so, "id", s->id);
+            cJSON_AddStringToObject(so, "title", s->title);
+            cJSON_AddStringToObject(so, "mode", mnames[s->mode < 4 ? s->mode : 0]);
+            cJSON_AddStringToObject(so, "source", s->source);
+            cJSON_AddNumberToObject(so, "cursor", s->cursor);
+            cJSON_AddNumberToObject(so, "updated_utc", s->updated_utc);
+            cJSON *its = cJSON_AddArrayToObject(so, "items");
+            for (int j = 0; j < s->item_count && j < SPACE_MAX_ITEMS; j++) {
+                cJSON *io = cJSON_CreateObject();
+                cJSON_AddStringToObject(io, "label", s->items[j].label);
+                cJSON_AddStringToObject(io, "value", s->items[j].value);
+                cJSON_AddStringToObject(io, "delta", s->items[j].delta);
+                cJSON_AddNumberToObject(io, "pct", s->items[j].pct);
+                cJSON_AddBoolToObject(io, "checked", s->items[j].checked != 0);
+                cJSON_AddItemToArray(its, io);
+            }
+            cJSON_AddItemToArray(arr, so);
+        }
+        return r;
     }
 
     if (strcmp(command, "horizon.chat") == 0) {
@@ -1200,6 +1341,15 @@ bool hv2_console_cmd(const char *line)
         portEXIT_CRITICAL(&s_lock);
         atomic_store(&s_jump_page, 2);
         printf("HV2 TR_DEMO OK\n"); fflush(stdout);
+        return true;
+    }
+    if (!strcmp(line, "list.test")) {
+        /* Non-destructive check of active Space list cursor + checked state + horizon.space.get JSON */
+        cJSON *res = hv2_handle_command("horizon.space.get", NULL, NULL, 0);
+        char *txt = res ? cJSON_PrintUnformatted(res) : NULL;
+        printf("HV2 SPACE_GET %s\n", txt ? txt : "NULL"); fflush(stdout);
+        if (txt) free(txt);
+        if (res) cJSON_Delete(res);
         return true;
     }
     if (!strcmp(line, "hv2.clear_demo")) {

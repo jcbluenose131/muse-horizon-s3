@@ -74,9 +74,13 @@ typedef struct {
 void space_store_init(space_store_t *st);
 bool space_store_validate(const space_store_t *st);
 
-/* Upsert a Space into slot (0..2). Returns false on invalid bounds. */
+/* Upsert a Space into slot (0..2). Preserves local LIST checkmarks on matching title/id+label. */
 bool space_upsert(space_store_t *st, int slot_idx, const space_slot_t *incoming);
+bool space_upsert_ex(space_store_t *st, int slot_idx, const space_slot_t *incoming, bool force_reset);
 bool space_clear_slot(space_store_t *st, int slot_idx);
+
+/* Advance cursor in active LIST slot; returns true if moved to next item, false at last item (reset to 0 so caller exits page). */
+bool space_list_next_or_exit(space_store_t *st);
 
 /* Cycle active slot to next active one (returns true if changed). */
 bool space_next_slot(space_store_t *st);
