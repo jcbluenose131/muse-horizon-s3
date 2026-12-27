@@ -33,23 +33,29 @@ static const char *V2TAG = "hv2";
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool s_inited;
 
-/* 1. TuanTuan 256-color Flash-Streamed Player */
+/* 1. TuanTuan 256-color Flash-Streamed Player (hardware DROM mmap — ZERO cache disable!) */
 static const esp_partition_t *s_files_part;
+static const void *s_tt_mmap;
+static esp_partition_mmap_handle_t s_tt_mmap_handle;
+static uint32_t s_tt_mmap_len;
 static ttan_player_t s_tt;
 static lv_obj_t *s_tt_root;
-static lv_obj_t *s_tt_canvas;
+static lv_obj_t *s_tt_canvas_top;
+static lv_obj_t *s_tt_canvas_bot;
 static lv_obj_t *s_tt_top_lbl;
 static lv_obj_t *s_tt_time_lbl;
 static lv_obj_t *s_tt_sec_lbl;
 static lv_obj_t *s_tt_sub_lbl;
 static lv_obj_t *s_tt_city_lbl;
 static lv_obj_t *s_tt_hint_lbl;
-static uint8_t *s_tt_i8_buf; /* 1024 B palette + 19600 B pixels = 20,624 B */
+static uint8_t *s_tt_i8_top; /* 1024 B palette + 9800 B pixels = 10,824 B (fits <15 KiB fragmented heap!) */
+static uint8_t *s_tt_i8_bot; /* 1024 B palette + 9800 B pixels = 10,824 B */
 static int64_t s_tt_last_text_ms;
 
 /* 2. HTML Visual Frame (horizon.canvas_rle) */
 static canvas_rle_meta_t s_crle;
-static uint8_t *s_crle_fb_ptr; /* bound to runner's 27,200 B I4 fb when allocated */
+static uint8_t *s_crle_fb_top; /* bound to runner's split 13,600 B top I4 fb */
+static uint8_t *s_crle_fb_bot; /* bound to runner's split 13,600 B bottom I4 fb */
 static atomic_bool s_crle_request_i4;
 static atomic_bool s_jump_to_space;
 static bool s_crle_dirty;
@@ -82,6 +88,11 @@ static void str_copy_z(char *dst, size_t cap, const char *src)
 
 static bool part_read_cb(uint32_t offset, void *dst, size_t len, void *ctx)
 {
+    if (s_tt_mmap) {
+        if (offset > s_tt_mmap_len || len > s_tt_mmap_len - offset) return false;
+        memcpy(dst, (const uint8_t *)s_tt_mmap + offset, len);
+        return true;
+    }
     const esp_partition_t *part = (const esp_partition_t *)ctx;
     if (!part || offset + len > part->size) return false;
     return esp_partition_read(part, offset, dst, len) == ESP_OK;
@@ -111,10 +122,22 @@ void hv2_init_once(void)
     if (s_inited) return;
     s_inited = true;
 
-    /* 1. Probe TTAN TuanTuan animation pack in unused 4 MiB `files` partition */
+    /* 1. Probe & DROM-mmap TTAN TuanTuan animation pack in unused 4 MiB `files` partition */
     s_files_part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_LITTLEFS, "files");
     if (s_files_part) {
-        if (ttan_init(&s_tt, part_read_cb, (void *)s_files_part, s_files_part->size)) {
+        ttan_header_t probe = {0};
+        if (esp_partition_read(s_files_part, 0, &probe, sizeof(probe)) == ESP_OK &&
+            probe.magic == TTAN_MAGIC && probe.total_size > sizeof(probe) &&
+            probe.total_size <= s_files_part->size) {
+            if (esp_partition_mmap(s_files_part, 0, probe.total_size, ESP_PARTITION_MMAP_DATA,
+                                   &s_tt_mmap, &s_tt_mmap_handle) == ESP_OK) {
+                s_tt_mmap_len = probe.total_size;
+                ESP_LOGI(V2TAG, "TUANTUAN MMAP OK: %u B mapped to DROM (0 cache-disable)", (unsigned)s_tt_mmap_len);
+            } else {
+                ESP_LOGW(V2TAG, "TUANTUAN MMAP failed; skipping pack to avoid SPI cache lock");
+            }
+        }
+        if (s_tt_mmap && ttan_init(&s_tt, part_read_cb, (void *)s_files_part, s_tt_mmap_len)) {
             int64_t now = esp_timer_get_time() / 1000;
             ttan_set_state(&s_tt, TT_STATE_WAKE, now, 3000, TT_STATE_IDLE);
             ESP_LOGI(V2TAG, "TUANTUAN PACK OK: %ux%u @ %ufps (%u B, CRC=%08x)",
@@ -174,29 +197,28 @@ bool hv2_needs_ram_yield(void)
     return vr_needs_canvas_yield(&s_vr) || atomic_load(&s_bridge_http_busy);
 }
 
-/* Bind live_panel's 27,200 B I4 buffer so horizon.canvas_rle writes with ZERO extra heap */
-void hv2_bind_i4_fb(uint8_t *fb_ptr)
+/* Bind live_panel's split 13,600+13,600 B I4 buffers so horizon.canvas_rle writes with ZERO extra heap */
+void hv2_bind_i4_fb(uint8_t *fb_top, uint8_t *fb_bot)
 {
     portENTER_CRITICAL(&s_lock);
-    s_crle_fb_ptr = fb_ptr;
+    s_crle_fb_top = fb_top;
+    s_crle_fb_bot = fb_bot;
     portEXIT_CRITICAL(&s_lock);
 }
 
-/* ---------- TuanTuan 256-Color Default Home (Page 0, 20.6 KiB I8 Slot) ---------- */
+/* ---------- TuanTuan 256-Color Default Home (Page 0, 2x10.5 KiB Split I8 Strips) ---------- */
 
 void hv2_tt_home_hide(void)
 {
     if (s_tt_root) {
         lv_obj_delete(s_tt_root);
         s_tt_root = NULL;
-        s_tt_canvas = NULL;
+        s_tt_canvas_top = s_tt_canvas_bot = NULL;
         s_tt_top_lbl = s_tt_time_lbl = s_tt_sec_lbl = s_tt_sub_lbl = s_tt_city_lbl = s_tt_hint_lbl = NULL;
     }
-    if (s_tt_i8_buf) {
-        free(s_tt_i8_buf);
-        s_tt_i8_buf = NULL;
-        s_tt.loaded_palette_anim = -1;
-    }
+    if (s_tt_i8_top) { free(s_tt_i8_top); s_tt_i8_top = NULL; }
+    if (s_tt_i8_bot) { free(s_tt_i8_bot); s_tt_i8_bot = NULL; }
+    s_tt.loaded_palette_anim = -1;
 }
 
 bool hv2_tt_home_tick(int64_t ms, time_t utc, int place, int temp_c, int humid, bool wx_fresh,
@@ -208,29 +230,43 @@ bool hv2_tt_home_tick(int64_t ms, time_t utc, int place, int temp_c, int humid, 
         return false;
     }
     if (!s_tt_root) {
-        size_t buf_sz = 1024 + TTAN_PIXELS; /* 20,624 bytes */
-        if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < buf_sz + 1024 ||
-            esp_get_free_heap_size() < 48000) {
+        size_t strip_sz = 1024 + (TTAN_PIXELS / 2); /* 10,824 B per 140x70 strip */
+        if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < strip_sz + 256 ||
+            esp_get_free_heap_size() < 42000) {
             return false;
         }
-        s_tt_i8_buf = heap_caps_calloc(1, buf_sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        if (!s_tt_i8_buf) return false;
+        s_tt_i8_top = heap_caps_calloc(1, strip_sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        s_tt_i8_bot = heap_caps_calloc(1, strip_sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!s_tt_i8_top || !s_tt_i8_bot) {
+            if (s_tt_i8_top) { free(s_tt_i8_top); s_tt_i8_top = NULL; }
+            if (s_tt_i8_bot) { free(s_tt_i8_bot); s_tt_i8_bot = NULL; }
+            return false;
+        }
 
         s_tt_root = lv_obj_create(lv_layer_top());
-        if (!s_tt_root) { free(s_tt_i8_buf); s_tt_i8_buf = NULL; return false; }
+        if (!s_tt_root) {
+            free(s_tt_i8_top); free(s_tt_i8_bot); s_tt_i8_top = s_tt_i8_bot = NULL;
+            return false;
+        }
         lv_obj_remove_style_all(s_tt_root);
         lv_obj_set_size(s_tt_root, 320, 170);
         lv_obj_set_pos(s_tt_root, 0, 0);
         lv_obj_set_style_bg_color(s_tt_root, lv_color_hex(0x0A1426), 0);
         lv_obj_set_style_bg_opa(s_tt_root, LV_OPA_COVER, 0);
         lv_obj_remove_flag(s_tt_root, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_move_foreground(s_tt_root);
 
         const lv_font_t *cjk = hv2_caption_font();
 
-        s_tt_canvas = lv_canvas_create(s_tt_root);
-        lv_canvas_set_buffer(s_tt_canvas, s_tt_i8_buf, TTAN_W, TTAN_H, LV_COLOR_FORMAT_I8);
-        lv_obj_set_pos(s_tt_canvas, 176, 15);
-        lv_obj_remove_flag(s_tt_canvas, LV_OBJ_FLAG_CLICKABLE);
+        s_tt_canvas_top = lv_canvas_create(s_tt_root);
+        lv_canvas_set_buffer(s_tt_canvas_top, s_tt_i8_top, TTAN_W, TTAN_H / 2, LV_COLOR_FORMAT_I8);
+        lv_obj_set_pos(s_tt_canvas_top, 176, 15);
+        lv_obj_remove_flag(s_tt_canvas_top, LV_OBJ_FLAG_CLICKABLE);
+
+        s_tt_canvas_bot = lv_canvas_create(s_tt_root);
+        lv_canvas_set_buffer(s_tt_canvas_bot, s_tt_i8_bot, TTAN_W, TTAN_H / 2, LV_COLOR_FORMAT_I8);
+        lv_obj_set_pos(s_tt_canvas_bot, 176, 15 + TTAN_H / 2);
+        lv_obj_remove_flag(s_tt_canvas_bot, LV_OBJ_FLAG_CLICKABLE);
 
         /* Left half typography */
         s_tt_top_lbl = lv_label_create(s_tt_root);
@@ -281,9 +317,16 @@ bool hv2_tt_home_tick(int64_t ms, time_t utc, int place, int temp_c, int humid, 
     bool step = ttan_tick(&s_tt, ms);
     portEXIT_CRITICAL(&s_lock);
 
+    /* Keep USB desk clock awake (prevent 2-min auto-sleep blanking TuanTuan) */
+    static int64_t last_poke_ms;
+    if (ms - last_poke_ms >= 30000 || last_poke_ms == 0) {
+        last_poke_ms = ms;
+        muse_state_poke();
+    }
+
     if (step) {
         bool pal_chg = false;
-        if (ttan_decode_current(&s_tt, s_tt_i8_buf + 1024, TTAN_PIXELS, &pal_chg)) {
+        if (ttan_decode_current_split(&s_tt, s_tt_i8_top + 1024, s_tt_i8_bot + 1024, &pal_chg)) {
             if (pal_chg) {
                 for (int i = 0; i < 256; i++) {
                     lv_color32_t c = {
@@ -292,10 +335,13 @@ bool hv2_tt_home_tick(int64_t ms, time_t utc, int place, int temp_c, int humid, 
                         .blue = s_tt.pal_rgb24[i * 3 + 2],
                         .alpha = 255
                     };
-                    lv_canvas_set_palette(s_tt_canvas, i, c);
+                    lv_canvas_set_palette(s_tt_canvas_top, i, c);
+                    lv_canvas_set_palette(s_tt_canvas_bot, i, c);
                 }
+                ESP_LOGI(V2TAG, "TUANTUAN PAL+FRAME OK anim=%d frame=%u", (int)s_tt.state, (unsigned)s_tt.cur_frame);
             }
-            lv_obj_invalidate(s_tt_canvas);
+            lv_obj_invalidate(s_tt_canvas_top);
+            lv_obj_invalidate(s_tt_canvas_bot);
         }
     }
 
@@ -711,23 +757,24 @@ cJSON *hv2_handle_command(const char *command, const cJSON *params,
         int band = cJSON_IsNumber(jb) ? (int)jb->valuedouble : -1;
         int ttl = cJSON_IsNumber(jt) ? (int)jt->valuedouble : 0;
 
-        /* Automatically request LVGL task to swap TuanTuan I8 -> 27KB I4 canvas if on Home */
-        uint8_t *dst_fb = NULL;
+        /* Automatically request LVGL task to swap TuanTuan I8 -> split I4 canvases if on Home */
+        uint8_t *dst_top = NULL, *dst_bot = NULL;
         atomic_store(&s_crle_request_i4, true);
         muse_state_set_asleep(false);
         muse_state_poke();
         for (int wait_i = 0; wait_i < 30; wait_i++) {
             portENTER_CRITICAL(&s_lock);
-            dst_fb = s_crle_fb_ptr;
+            dst_top = s_crle_fb_top;
+            dst_bot = s_crle_fb_bot;
             portEXIT_CRITICAL(&s_lock);
-            if (dst_fb) break;
+            if (dst_top && dst_bot) break;
             vTaskDelay(pdMS_TO_TICKS(20));
         }
-        if (!dst_fb) {
+        if (!dst_top || !dst_bot) {
             atomic_store(&s_crle_request_i4, false);
-            return mk_err("busy", "27KB I4 canvas unavailable right now");
+            return mk_err("busy", "I4 split canvas unavailable right now");
         }
-        bool ok = crle_apply_packet(&s_crle, dst_fb, CRLE_FRAME_BYTES, id, title, pal, band, rle, top, bot, now_ms, ttl);
+        bool ok = crle_apply_packet_split(&s_crle, dst_top, dst_bot, id, title, pal, band, rle, top, bot, now_ms, ttl);
         if (s_crle.complete || !ok) atomic_store(&s_crle_request_i4, false);
         if (!ok) return mk_err("invalid_params", "bad RLE/palette/band");
         hv2_tt_event(TT_STATE_CRAFT, 2500, TT_STATE_IDLE);

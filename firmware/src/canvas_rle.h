@@ -62,6 +62,22 @@ bool crle_apply_packet(
     int ttl_s
 );
 
+/* Zero-fragmentation split-strip variant (fb_top = bytes 0..13599, fb_bot = bytes 13600..27199). */
+bool crle_apply_packet_split(
+    canvas_rle_meta_t *meta,
+    uint8_t *fb_top,
+    uint8_t *fb_bot,
+    const char *id,
+    const char *title,
+    const char *pal_hex,
+    int band,
+    const char *rle_b64,
+    const char *top_act,
+    const char *bot_act,
+    int64_t now_ms,
+    int ttl_s
+);
+
 #ifdef __cplusplus
 }
 #endif

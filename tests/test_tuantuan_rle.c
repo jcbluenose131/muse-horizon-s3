@@ -138,11 +138,15 @@ int main(void)
         mem_ctx_t rctx = { .data = real, .len = (size_t)sz };
         ttan_player_t rp;
         assert(ttan_init(&rp, mem_read, &rctx, (uint32_t)sz));
+        uint8_t top_px[TTAN_PIXELS / 2], bot_px[TTAN_PIXELS / 2];
         for (int s = 0; s < (int)TTAN_NUM_ANIMS; s++) {
             ttan_set_state(&rp, (tt_state_t)s, 1000 * s, 0, TT_STATE_IDLE);
             assert(ttan_tick(&rp, 1000 * s));
             assert(ttan_decode_current(&rp, pixels, sizeof(pixels), &pal_chg));
             assert(pal_chg == true);
+            assert(ttan_decode_current_split(&rp, top_px, bot_px, &pal_chg));
+            assert(memcmp(pixels, top_px, sizeof(top_px)) == 0);
+            assert(memcmp(pixels + sizeof(top_px), bot_px, sizeof(bot_px)) == 0);
         }
         free(real);
         printf("PASS real tuantuan_pack.bin (%ld B) 5-state streaming decode OK\n", sz);
