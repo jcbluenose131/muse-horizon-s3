@@ -32,3 +32,64 @@ Strict honesty rule: `Measured on Hardware` values are separated from `Host Test
   - Verified TuanTuan (`吞吞`) 5-animation MP4 compression benchmark:
     - `140×140 @ 10 FPS`, 256-color palette + white-key RLE = **`1,731.0 KiB` (`1.69 MiB`)** across 250 frames — fits effortlessly in the unused **`4,096 KiB` `files` partition (`0xA30000`)** with **`0 B`** added to `ota_0` and **`-6.6 KiB`** RAM delta (using a `20.6 KiB` `I8` buffer mutually exclusive with the `27.2 KiB` `I4` canvas).
   - Established 6 GitHub Milestones (`M1`–`M6`) and tracked Issues with dual-sync to Matrix `handoff_task_225.md`.
+
+---
+
+## M2–M5 — Full Feature Implementation, Host ASan/UBSan & Live Hardware Bring-Up (2026-12-27)
+
+### 1. M2 — TuanTuan (`吞吞`) 256-Color Default Home Screen (`files` @ `0xA30000`)
+- **Asset Pipeline (`tools/pack_tuantuan.py`)**:
+  - Converted 5 TuanTuan MP4 animations (`idle / wake / work / craft / celebrate`) into a halo-free 256-color RLE pack using 2-ring flood-fill white-background removal + dark `#0A1426` premultiplied feathering.
+  - **Measured Artifact**: `assets/tuantuan/tuantuan_pack.bin` = **`1,697,912 B` (`1,658.1 KiB` / `1.62 MiB`)**, 250 frames (`140×140 @ 10 FPS`), `CRC32 = 0x0ee4ecf8`, 100% lossless round-trip verified.
+  - **Storage Protection**: Patched `main/owner_data.c` so `files` (`0xA30000`, `4 MiB`) is NOT wiped if its first 4 bytes equal `TTAN_MAGIC (0x4E415454u)`.
+- **Zero-PSRAM RAM Discipline (`tuantuan_player.{h,c}` + `horizon_v2_rt.c`)**:
+  - `20,624 B` LVGL `I8` canvas (`1024 B` palette + `19,600 B` pixels) is strictly mutually exclusive with the `27,264 B` `I4` Horizon canvas (`hv2_tt_home_hide()` always frees before I4 allocation or HTTPS weather fetch).
+  - Left side renders Traditional Chinese clock (`lv_font_montserrat_28` + `hv2_caption_font()`), 3-city weather, and real Pomodoro/Muse status; right side streams 256-color TuanTuan directly from flash (`0 B` added to `ota_0`). Original Horizon sunrise clock is preserved on Page 1.
+
+### 2. M3 — HTML Space Visual Casting (`horizon.canvas_rle`) + Native Micro-Space (`horizon.space`)
+- **HTML Visual Casting FIRST (`canvas_rle.{h,c}` + `tools/muse_vm/html2rle.py`)**:
+  - Offloads HTML/CSS/SVG rendering to Meta Muse's Cloud VM (`html2rle.py`), quantizing to a per-frame 16-color RGB24 palette + 4-bit RLE (`band=-1` inline or `band=0..3` horizontal bands, each Base64 payload `< 6 KiB` well under the `12 KiB` Noise frame cap).
+  - Reuses the existing `27,200 B` `I4` framebuffer (`0 B` extra heap) and supports bidirectional physical button callbacks (`top_act` / `bot_act` -> async `noise_ctrl_send_command_result`).
+- **Native Micro-Space (`space_engine.{h,c}` + `tools/muse_vm/market_feed.py`)**:
+  - 3 NVS-persisted slots (`~2.2 KiB` static RAM), 4 layouts (`kpi` / `spark` / `bars` / `list`), Privacy Cover toggle, staleness indicator (`超過時效`), plus pluggable TradingView Scanner + Frankfurter FX helper for the user's own Muse VM.
+
+### 3. M4 — Voice-First Zero-Rework (`voice_router.h`) + Personal Wake-Word (`ww_dtw.{h,c}`)
+- `voice_router.h` ensures visual buffers (`I8` or `I4`) yield immediately (`+20~27 KiB` DMA RAM) when voice capture or local bridge HTTP starts.
+- `ww_dtw.{h,c}` implements an ultra-lightweight 8-band Goertzel + Sakoe-Chiba DTW personal wake-word matcher (`sizeof(ww_dtw_t) = 1,628 B`, `< 2 KiB` RAM) so the user can record a custom wake word (e.g., "吞吞") once the PDM mic arrives without colliding with a future ESP32-P4 `"Hey Muse"` device.
+
+### 4. M5 — Apple-Home-Style Hardware-Consent Smart Home Bridge (`bridge_allowlist.{h,c}`)
+- Zero hardcoded LAN IPs in firmware. Muse proposes a local LAN IoT device via `horizon.bridge.enroll` -> S3 pops a physical consent overlay -> top-right orange button writes to the 6-slot NVS allowlist (`sizeof(bridge_store_t) = 572 B`).
+- C core permanently blocks router `.1`, NAS `:5001`, SSH `:22`, SMB `:445`, RDP `:3389`, RTSP `:554`, OpenClaw/Matrix ports, loopback (`127.x`), Tailnet (`100.64.0.0/10`), public IPs, and path traversal / CRLF injection.
+
+### 5. Host Verification (`Host Tested`, ASan + UBSan + Secret Audit)
+- `bash tools/run_host_tests.sh` -> **ALL PASSED (0 warnings, 0 leaks, 0 UB)**:
+  - `booktest`: PASS (360-char reading / paging / choices)
+  - `test_tuantuan_rle`: PASS (real `tuantuan_pack.bin` `1,697,912 B` 5-state streaming decode + CRC32 + bounds)
+  - `test_space_and_rle`: PASS (full + 4-band RLE, malformed guard, 3-slot Space, privacy, stale)
+  - `test_ww_dtw`: PASS (`match_dist=14 <= 24`, `other_dist=48 > 24`, `RAM=1,628 B`)
+  - `test_bridge_security`: PASS (denylist + path-guard + physical consent + allowlist, `RAM=572 B`)
+  - `tools/muse_vm/html2rle.py`: PASS (`4` band packets, Base64 lengths `[4388, 5028, 4560, 3544]`)
+  - `tools/secret_audit.py --strict`: PASS (`0 tokens, 0 credentials, 0 forbidden files`)
+
+### 6. ESP-IDF v6.0.3 Build Pitfalls Resolved & Live Hardware Telemetry (`Measured on Hardware`, `COM4`)
+- **Build Pitfall #1 (`-Werror=stringop-truncation`)**: Replaced raw `strncpy` calls in `horizon_v2_rt.c` with NUL-safe `str_copy_z()` (`snprintf`).
+- **Build Pitfall #2 (`undefined reference to noise_ctrl_session_live_of` + 64-bit ABI)**: `noise_ctrl_session_live_of()` is `static inline` in `main/noise_control.h` and `noise_ctrl_session_generation_t` is **`uint64_t`** (NOT `uint32_t`). Including `noise_control.h` directly fixed both the link error and potential Xtensa 64-bit generation truncation on async command replies.
+- **Measured Live Firmware Image (`build-muse-tds3-pdm`, `CONFIG_MUSE_TDS3_PDM` disabled)**:
+  - Signed `muse-gadget.bin`: **`3,018,752 B` (`0x2e1000`, `28%` free in `4 MiB` `ota_0`)**
+  - SHA-256: `04323705b025e48add3c457e5e58db8d9d372498ad6c02d5d6a77e328e8c7eb`
+  - Flashed ONLY `0xA30000` (`tuantuan_pack.bin`, MD5 verified) and `0x20000` (`muse-gadget.bin`, MD5 verified) on `COM4` (`NVS @ 0x11000` untouched).
+- **Verified PDM Mic Candidate Image (`build-225-pdm`, `CONFIG_MUSE_TDS3_PDM=y`, NOT flashed pending hardware)**:
+  - Signed `muse-gadget.bin`: **`3,018,752 B` (`0x2e1000`, `28%` free in `4 MiB` `ota_0`)**
+  - SHA-256: `52316260cda7a728369ffaedadce82465a6d183c339faae32cf93d60b56d8b64`
+- **Measured Live Boot Telemetry (`COM4`, 2026-12-27)**:
+  - `t=1.7s`: `hv2: TUANTUAN PACK OK: 140x140 @ 10fps (1697912 B, CRC=0ee4ecf8)`
+  - `t=3.3s`: `link.noise_ctrl: sent link.register (4181 bytes)` -> `status=200`
+  - `t=3.7s`: `link.app: OTA image validated (control WS up)`
+  - `t=8.1s`: `link.noise_ctrl: link.register acked; tunnel may open` (all 5 new commands registered with Meta Muse VM)
+  - `t=9.7s..12.3s`: TuanTuan home cleanly yielded RAM (`dma=37K/31K`) for 3-city weather (`HTTP 200 ERR 0`, `HORIZON WEATHER 3`), then restored cleanly:
+    - **`hv2: TUANTUAN HOME 1 FREE=45412 LARGEST=15360`**
+  - `t=16.6s`: Serial verification commands passed (`HV2 WW_DTW count=0 thresh=24 pdm=0 ram=1628`, `HV2 BRIDGE count=0`, `HV2 TT STATE 1 VALID 1`)
+  - `t=16s..27s`: Steady-state heartbeats (`setup=done wifi=up ws=up ble=off int=44K/15K dma=36-37K/15K psram=0K`), **0 panics, 0 WDT resets, 0 memory drift**.
+- **Pending Hardware (`blocked-hardware`)**:
+  - PDM mic wiring & live voice capture (`Issue #9`) remains pending physical PDM mic delivery and 4-wire continuity verification.
+  - 24-hour stability soak & `v1.0.0` release tag (`Issue #10`) remains open for user's live Muse cloud round-trip tests and 24h run.
