@@ -139,6 +139,8 @@ int main(void)
         ttan_player_t rp;
         assert(ttan_init(&rp, mem_read, &rctx, (uint32_t)sz));
         uint8_t top_px[TTAN_PIXELS / 2], bot_px[TTAN_PIXELS / 2];
+        uint8_t st_buf[TTAN_STRIP_COUNT][TTAN_STRIP_PIXELS];
+        uint8_t *st_ptrs[TTAN_STRIP_COUNT] = { st_buf[0], st_buf[1], st_buf[2], st_buf[3] };
         for (int s = 0; s < (int)TTAN_NUM_ANIMS; s++) {
             ttan_set_state(&rp, (tt_state_t)s, 1000 * s, 0, TT_STATE_IDLE);
             assert(ttan_tick(&rp, 1000 * s));
@@ -147,6 +149,10 @@ int main(void)
             assert(ttan_decode_current_split(&rp, top_px, bot_px, &pal_chg));
             assert(memcmp(pixels, top_px, sizeof(top_px)) == 0);
             assert(memcmp(pixels + sizeof(top_px), bot_px, sizeof(bot_px)) == 0);
+            assert(ttan_decode_current_strips(&rp, st_ptrs, &pal_chg));
+            for (unsigned k = 0; k < TTAN_STRIP_COUNT; k++) {
+                assert(memcmp(pixels + k * TTAN_STRIP_PIXELS, st_buf[k], TTAN_STRIP_PIXELS) == 0);
+            }
         }
         free(real);
         printf("PASS real tuantuan_pack.bin (%ld B) 5-state streaming decode OK\n", sz);

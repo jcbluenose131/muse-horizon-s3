@@ -84,6 +84,25 @@ int main(void)
     }
     assert(memcmp(fb, src, sizeof(src)) == 0);
 
+    /* 5-strip zero-fragmentation streaming test (5 x 5,440 B) */
+    canvas_rle_meta_t meta5 = {0};
+    uint8_t sbuf[CRLE_STRIP_COUNT][CRLE_STRIP_BYTES];
+    uint8_t *sptrs[CRLE_STRIP_COUNT] = { sbuf[0], sbuf[1], sbuf[2], sbuf[3], sbuf[4] };
+    memset(sbuf, 0, sizeof(sbuf));
+    for (int b = 0; b < 4; b++) {
+        size_t off = 0, len = 0;
+        assert(crle_band_range(b, &off, &len));
+        encode_rle_test(src + off, len, rle, &rle_len);
+        char *bb = malloc(rle_len * 2 + 16);
+        b64_encode_test(rle, rle_len, bb);
+        assert(crle_apply_packet_strips(&meta5, sptrs, "html_5strip", "5帶HTML", b == 0 ? pal96 : NULL, b, bb, "A", "B", 2500 + b, 0));
+        assert(meta5.complete == (b == 3));
+        free(bb);
+    }
+    for (unsigned s = 0; s < CRLE_STRIP_COUNT; s++) {
+        assert(memcmp(sbuf[s], src + s * CRLE_STRIP_BYTES, CRLE_STRIP_BYTES) == 0);
+    }
+
     /* Reject malformed palette / bad Base64 / overflow RLE */
     assert(!crle_apply_packet(&meta, fb, sizeof(fb), "bad", "x", "zzzz", -1, "AAAA", "", "", 3000, 0));
     assert(!crle_apply_packet(&meta, fb, sizeof(fb), "bad", "x", pal96, -1, "!!!", "", "", 3000, 0));

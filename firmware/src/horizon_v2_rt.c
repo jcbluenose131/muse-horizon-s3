@@ -40,22 +40,19 @@ static esp_partition_mmap_handle_t s_tt_mmap_handle;
 static uint32_t s_tt_mmap_len;
 static ttan_player_t s_tt;
 static lv_obj_t *s_tt_root;
-static lv_obj_t *s_tt_canvas_top;
-static lv_obj_t *s_tt_canvas_bot;
+static lv_obj_t *s_tt_canvas[TTAN_STRIP_COUNT]; /* 4 strips x 140x35 (5.78 KiB each!) */
 static lv_obj_t *s_tt_top_lbl;
 static lv_obj_t *s_tt_time_lbl;
 static lv_obj_t *s_tt_sec_lbl;
 static lv_obj_t *s_tt_sub_lbl;
 static lv_obj_t *s_tt_city_lbl;
 static lv_obj_t *s_tt_hint_lbl;
-static uint8_t *s_tt_i8_top; /* 1024 B palette + 9800 B pixels = 10,824 B (fits <15 KiB fragmented heap!) */
-static uint8_t *s_tt_i8_bot; /* 1024 B palette + 9800 B pixels = 10,824 B */
+static uint8_t *s_tt_i8[TTAN_STRIP_COUNT]; /* 1024 B palette + 4900 B pixels = 5,924 B per strip */
 static int64_t s_tt_last_text_ms;
 
 /* 2. HTML Visual Frame (horizon.canvas_rle) */
 static canvas_rle_meta_t s_crle;
-static uint8_t *s_crle_fb_top; /* bound to runner's split 13,600 B top I4 fb */
-static uint8_t *s_crle_fb_bot; /* bound to runner's split 13,600 B bottom I4 fb */
+static uint8_t *s_crle_strips[CRLE_STRIP_COUNT]; /* bound to runner's 5 x 5,440 B I4 strips */
 static atomic_bool s_crle_request_i4;
 static atomic_int s_jump_page = ATOMIC_VAR_INIT(-1);
 static bool s_crle_dirty;
@@ -217,27 +214,29 @@ bool hv2_needs_ram_yield(void)
     return vr_needs_canvas_yield(&s_vr) || atomic_load(&s_bridge_http_busy);
 }
 
-/* Bind live_panel's split 13,600+13,600 B I4 buffers so horizon.canvas_rle writes with ZERO extra heap */
-void hv2_bind_i4_fb(uint8_t *fb_top, uint8_t *fb_bot)
+/* Bind live_panel's 5 x 5,440 B I4 strips so horizon.canvas_rle writes with ZERO extra heap */
+void hv2_bind_i4_strips(uint8_t *strips[CRLE_STRIP_COUNT])
 {
     portENTER_CRITICAL(&s_lock);
-    s_crle_fb_top = fb_top;
-    s_crle_fb_bot = fb_bot;
+    for (unsigned i = 0; i < CRLE_STRIP_COUNT; i++) {
+        s_crle_strips[i] = strips ? strips[i] : NULL;
+    }
     portEXIT_CRITICAL(&s_lock);
 }
 
-/* ---------- TuanTuan 256-Color Default Home (Page 0, 2x10.5 KiB Split I8 Strips) ---------- */
+/* ---------- TuanTuan 256-Color Default Home (Page 0, 4x5.78 KiB Split I8 Strips) ---------- */
 
 void hv2_tt_home_hide(void)
 {
     if (s_tt_root) {
         lv_obj_delete(s_tt_root);
         s_tt_root = NULL;
-        s_tt_canvas_top = s_tt_canvas_bot = NULL;
+        for (unsigned i = 0; i < TTAN_STRIP_COUNT; i++) s_tt_canvas[i] = NULL;
         s_tt_top_lbl = s_tt_time_lbl = s_tt_sec_lbl = s_tt_sub_lbl = s_tt_city_lbl = s_tt_hint_lbl = NULL;
     }
-    if (s_tt_i8_top) { free(s_tt_i8_top); s_tt_i8_top = NULL; }
-    if (s_tt_i8_bot) { free(s_tt_i8_bot); s_tt_i8_bot = NULL; }
+    for (unsigned i = 0; i < TTAN_STRIP_COUNT; i++) {
+        if (s_tt_i8[i]) { free(s_tt_i8[i]); s_tt_i8[i] = NULL; }
+    }
     s_tt.loaded_palette_anim = -1;
 }
 
@@ -250,22 +249,24 @@ bool hv2_tt_home_tick(int64_t ms, time_t utc, int place, int temp_c, int humid, 
         return false;
     }
     if (!s_tt_root) {
-        size_t strip_sz = 1024 + (TTAN_PIXELS / 2); /* 10,824 B per 140x70 strip */
-        if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < strip_sz + 256 ||
-            esp_get_free_heap_size() < 42000) {
+        size_t strip_sz = 1024 + TTAN_STRIP_PIXELS; /* 5,924 B per 140x35 strip (always fits!) */
+        if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < strip_sz + 128 ||
+            esp_get_free_heap_size() < 34000) {
             return false;
         }
-        s_tt_i8_top = heap_caps_calloc(1, strip_sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        s_tt_i8_bot = heap_caps_calloc(1, strip_sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        if (!s_tt_i8_top || !s_tt_i8_bot) {
-            if (s_tt_i8_top) { free(s_tt_i8_top); s_tt_i8_top = NULL; }
-            if (s_tt_i8_bot) { free(s_tt_i8_bot); s_tt_i8_bot = NULL; }
+        bool alloc_ok = true;
+        for (unsigned i = 0; i < TTAN_STRIP_COUNT; i++) {
+            s_tt_i8[i] = heap_caps_calloc(1, strip_sz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            if (!s_tt_i8[i]) { alloc_ok = false; break; }
+        }
+        if (!alloc_ok) {
+            hv2_tt_home_hide();
             return false;
         }
 
         s_tt_root = lv_obj_create(lv_layer_top());
         if (!s_tt_root) {
-            free(s_tt_i8_top); free(s_tt_i8_bot); s_tt_i8_top = s_tt_i8_bot = NULL;
+            hv2_tt_home_hide();
             return false;
         }
         lv_obj_remove_style_all(s_tt_root);
@@ -278,15 +279,12 @@ bool hv2_tt_home_tick(int64_t ms, time_t utc, int place, int temp_c, int humid, 
 
         const lv_font_t *cjk = hv2_caption_font();
 
-        s_tt_canvas_top = lv_canvas_create(s_tt_root);
-        lv_canvas_set_buffer(s_tt_canvas_top, s_tt_i8_top, TTAN_W, TTAN_H / 2, LV_COLOR_FORMAT_I8);
-        lv_obj_set_pos(s_tt_canvas_top, 176, 15);
-        lv_obj_remove_flag(s_tt_canvas_top, LV_OBJ_FLAG_CLICKABLE);
-
-        s_tt_canvas_bot = lv_canvas_create(s_tt_root);
-        lv_canvas_set_buffer(s_tt_canvas_bot, s_tt_i8_bot, TTAN_W, TTAN_H / 2, LV_COLOR_FORMAT_I8);
-        lv_obj_set_pos(s_tt_canvas_bot, 176, 15 + TTAN_H / 2);
-        lv_obj_remove_flag(s_tt_canvas_bot, LV_OBJ_FLAG_CLICKABLE);
+        for (unsigned i = 0; i < TTAN_STRIP_COUNT; i++) {
+            s_tt_canvas[i] = lv_canvas_create(s_tt_root);
+            lv_canvas_set_buffer(s_tt_canvas[i], s_tt_i8[i], TTAN_W, TTAN_STRIP_ROWS, LV_COLOR_FORMAT_I8);
+            lv_obj_set_pos(s_tt_canvas[i], 176, 15 + (int)(i * TTAN_STRIP_ROWS));
+            lv_obj_remove_flag(s_tt_canvas[i], LV_OBJ_FLAG_CLICKABLE);
+        }
 
         /* Left half typography */
         s_tt_top_lbl = lv_label_create(s_tt_root);
@@ -346,7 +344,9 @@ bool hv2_tt_home_tick(int64_t ms, time_t utc, int place, int temp_c, int humid, 
 
     if (step) {
         bool pal_chg = false;
-        if (ttan_decode_current_split(&s_tt, s_tt_i8_top + 1024, s_tt_i8_bot + 1024, &pal_chg)) {
+        uint8_t *px[TTAN_STRIP_COUNT];
+        for (unsigned s = 0; s < TTAN_STRIP_COUNT; s++) px[s] = s_tt_i8[s] + 1024;
+        if (ttan_decode_current_strips(&s_tt, px, &pal_chg)) {
             if (pal_chg) {
                 for (int i = 0; i < 256; i++) {
                     lv_color32_t c = {
@@ -355,13 +355,15 @@ bool hv2_tt_home_tick(int64_t ms, time_t utc, int place, int temp_c, int humid, 
                         .blue = s_tt.pal_rgb24[i * 3 + 2],
                         .alpha = 255
                     };
-                    lv_canvas_set_palette(s_tt_canvas_top, i, c);
-                    lv_canvas_set_palette(s_tt_canvas_bot, i, c);
+                    for (unsigned s = 0; s < TTAN_STRIP_COUNT; s++) {
+                        lv_canvas_set_palette(s_tt_canvas[s], i, c);
+                    }
                 }
                 ESP_LOGI(V2TAG, "TUANTUAN PAL+FRAME OK anim=%d frame=%u", (int)s_tt.state, (unsigned)s_tt.cur_frame);
             }
-            lv_obj_invalidate(s_tt_canvas_top);
-            lv_obj_invalidate(s_tt_canvas_bot);
+            for (unsigned s = 0; s < TTAN_STRIP_COUNT; s++) {
+                lv_obj_invalidate(s_tt_canvas[s]);
+            }
         }
     }
 
@@ -576,7 +578,7 @@ bool hv2_lv_space_tick(int64_t ms, time_t utc, bool force)
     }
 
     if (!s->active) {
-        snprintf(hdr, sizeof(hdr), "Muse 空間 (第 %u/3 頁)", (unsigned)(s_space.active_slot + 1));
+        snprintf(hdr, sizeof(hdr), "Muse 空間 (%u/3) 10/11", (unsigned)(s_space.active_slot + 1));
         lv_label_set_text(s_lv_hdr, hdr);
         lv_label_set_text(s_lv_src, "待推送");
         lv_label_set_text(s_lv_body,
@@ -647,7 +649,7 @@ bool hv2_lv_bridge_tick(int64_t ms, bool force)
     if (!lv_page_ensure(2, 0x232853)) return false;
 
     char hdr[64], body[320];
-    snprintf(hdr, sizeof(hdr), "智慧家電安全橋接 (%u/%d)", s_bridge.count, BRIDGE_MAX_DEVICES);
+    snprintf(hdr, sizeof(hdr), "智慧家電橋接 (%u/%d) 11/11", s_bridge.count, BRIDGE_MAX_DEVICES);
     lv_label_set_text(s_lv_hdr, hdr);
     lv_label_set_text(s_lv_src, "實體授權");
 
@@ -686,7 +688,7 @@ bool hv2_lv_chat_tick(int64_t ms, bool force)
     s_lv_last_ms = ms;
 
     if (!lv_page_ensure(3, 0x1A3D6E)) return false;
-    lv_label_set_text(s_lv_hdr, "Muse 對話視窗");
+    lv_label_set_text(s_lv_hdr, "Muse 對話視窗  02/11");
     lv_label_set_text(s_lv_src, s_chat_state[0] ? s_chat_state : "待命中");
 
     char body[320];
@@ -751,7 +753,7 @@ bool hv2_lv_translate_tick(int64_t ms, bool force)
     s_lv_last_ms = ms;
 
     if (!lv_page_ensure(4, 0x165B50)) return false;
-    lv_label_set_text(s_lv_hdr, "即時雙向翻譯");
+    lv_label_set_text(s_lv_hdr, "即時雙向翻譯  03/11");
     lv_label_set_text(s_lv_src, tr_pair_label(s_tr_pair));
 
     char body[448];
@@ -933,24 +935,28 @@ cJSON *hv2_handle_command(const char *command, const cJSON *params,
         int band = cJSON_IsNumber(jb) ? (int)jb->valuedouble : -1;
         int ttl = cJSON_IsNumber(jt) ? (int)jt->valuedouble : 0;
 
-        /* Automatically request LVGL task to swap TuanTuan I8 -> split I4 canvases if on Home */
-        uint8_t *dst_top = NULL, *dst_bot = NULL;
+        /* Automatically request LVGL task to swap TuanTuan I8 -> 5x5.37 KiB I4 strips if on Home */
+        uint8_t *dst[CRLE_STRIP_COUNT] = {0};
+        bool ready = false;
         atomic_store(&s_crle_request_i4, true);
         muse_state_set_asleep(false);
         muse_state_poke();
         for (int wait_i = 0; wait_i < 30; wait_i++) {
+            ready = true;
             portENTER_CRITICAL(&s_lock);
-            dst_top = s_crle_fb_top;
-            dst_bot = s_crle_fb_bot;
+            for (unsigned i = 0; i < CRLE_STRIP_COUNT; i++) {
+                dst[i] = s_crle_strips[i];
+                if (!dst[i]) ready = false;
+            }
             portEXIT_CRITICAL(&s_lock);
-            if (dst_top && dst_bot) break;
+            if (ready) break;
             vTaskDelay(pdMS_TO_TICKS(20));
         }
-        if (!dst_top || !dst_bot) {
+        if (!ready) {
             atomic_store(&s_crle_request_i4, false);
-            return mk_err("busy", "I4 split canvas unavailable right now");
+            return mk_err("busy", "I4 strip canvas unavailable right now");
         }
-        bool ok = crle_apply_packet_split(&s_crle, dst_top, dst_bot, id, title, pal, band, rle, top, bot, now_ms, ttl);
+        bool ok = crle_apply_packet_strips(&s_crle, dst, id, title, pal, band, rle, top, bot, now_ms, ttl);
         if (s_crle.complete || !ok) atomic_store(&s_crle_request_i4, false);
         if (!ok) return mk_err("invalid_params", "bad RLE/palette/band");
         hv2_tt_event(TT_STATE_CRAFT, 2500, TT_STATE_IDLE);
@@ -1155,6 +1161,57 @@ cJSON *hv2_handle_command(const char *command, const cJSON *params,
 bool hv2_console_cmd(const char *line)
 {
     if (!line) return false;
+    if (!strncmp(line, "hv2.page=", 9)) {
+        int pg = atoi(line + 9);
+        if (pg >= 0 && pg < 11) {
+            atomic_store(&s_jump_page, pg);
+            muse_state_set_asleep(false);
+            muse_state_poke();
+            printf("HV2 JUMP_PAGE %d\n", pg); fflush(stdout);
+        }
+        return true;
+    }
+    if (!strcmp(line, "hv2.status")) {
+        time_t now = time(NULL);
+        printf("HV2 STATUS epoch=%lld synced=%d tt=%d free=%u largest=%u\n",
+               (long long)now, (int)(now > 1700000000), (int)s_tt.valid,
+               (unsigned)esp_get_free_heap_size(),
+               (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        fflush(stdout);
+        return true;
+    }
+    if (!strcmp(line, "chat.demo")) {
+        portENTER_CRITICAL(&s_lock);
+        str_copy_z(s_chat_user, sizeof(s_chat_user), "台北明天需要帶傘嗎？");
+        str_copy_z(s_chat_reply, sizeof(s_chat_reply), "要帶傘，午後降雨機率 70%，氣溫 19~24°C，建議帶折疊傘。");
+        str_copy_z(s_chat_state, sizeof(s_chat_state), "已回覆");
+        s_chat_offset = 0;
+        portEXIT_CRITICAL(&s_lock);
+        atomic_store(&s_jump_page, 1);
+        printf("HV2 CHAT_DEMO OK\n"); fflush(stdout);
+        return true;
+    }
+    if (!strcmp(line, "tr.demo")) {
+        portENTER_CRITICAL(&s_lock);
+        s_tr_pair = 0;
+        str_copy_z(s_tr_src, sizeof(s_tr_src), "這碗河粉不要加香菜，謝謝");
+        str_copy_z(s_tr_dst, sizeof(s_tr_dst), "Tô phở này không hành ngò, cảm ơn ạ.");
+        str_copy_z(s_tr_note, sizeof(s_tr_note), "兜佛奈 空漢歐 感恩阿");
+        portEXIT_CRITICAL(&s_lock);
+        atomic_store(&s_jump_page, 2);
+        printf("HV2 TR_DEMO OK\n"); fflush(stdout);
+        return true;
+    }
+    if (!strcmp(line, "hv2.clear_demo")) {
+        portENTER_CRITICAL(&s_lock);
+        s_chat_user[0] = s_chat_reply[0] = 0;
+        str_copy_z(s_chat_state, sizeof(s_chat_state), "待命中");
+        s_tr_src[0] = s_tr_dst[0] = s_tr_note[0] = 0;
+        portEXIT_CRITICAL(&s_lock);
+        atomic_store(&s_jump_page, 0);
+        printf("HV2 DEMO_CLEARED\n"); fflush(stdout);
+        return true;
+    }
     if (!strncmp(line, "tt.state=", 9)) {
         int s = atoi(line + 9);
         hv2_tt_event((tt_state_t)s, 0, TT_STATE_IDLE);

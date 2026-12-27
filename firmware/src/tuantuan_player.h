@@ -81,6 +81,12 @@ bool ttan_decode_current(ttan_player_t *p, uint8_t *dst_pixels, size_t dst_cap, 
 /* Split-strip decode for zero-fragmentation heap (two 140x70 = 9,800 B buffers, 10.5 KiB each). */
 bool ttan_decode_current_split(ttan_player_t *p, uint8_t *top_pixels, uint8_t *bot_pixels, bool *palette_changed);
 
+/* Ultra-fragmentation-proof 4-strip decode (four 140x35 = 4,900 B buffers; 5.78 KiB each w/ palette). */
+#define TTAN_STRIP_COUNT  4u
+#define TTAN_STRIP_ROWS   35u /* 35 * 4 = 140 exact */
+#define TTAN_STRIP_PIXELS (TTAN_W * TTAN_STRIP_ROWS) /* 4,900 B */
+bool ttan_decode_current_strips(ttan_player_t *p, uint8_t *strips[TTAN_STRIP_COUNT], bool *palette_changed);
+
 /* Pure in-memory RLE decoder helper with strict bounds checks. */
 bool ttan_rle_decode_buf(const uint8_t *src, size_t src_len, uint8_t *dst, size_t expected_len);
 
