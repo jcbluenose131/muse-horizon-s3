@@ -93,3 +93,19 @@ Strict honesty rule: `Measured on Hardware` values are separated from `Host Test
 - **Pending Hardware (`blocked-hardware`)**:
   - PDM mic wiring & live voice capture (`Issue #9`) remains pending physical PDM mic delivery and 4-wire continuity verification.
   - 24-hour stability soak & `v1.0.0` release tag (`Issue #10`) remains open for user's live Muse cloud round-trip tests and 24h run.
+
+---
+
+## Live Hardware Post-Flash Hotfix — `Cache error` + Heap Fragmentation + Anti-MENU Hijack (2026-12-27)
+
+Caught immediately during live desk visual inspection on `COM4` (`30:ed:a0:0a:59:f0`):
+1. **Root Cause #1 (`Core 1 panic: Cache error`)**: Streaming `tuantuan_pack.bin` via `esp_partition_read()` disabled SPI Flash cache while Core 1 i8080 LCD DMA / LVGL flush was active, triggering a Cache error panic and safe-mode fallback.
+   - **Fix**: Switched to one-shot hardware DROM **`esp_partition_mmap()`** (`TUANTUAN MMAP OK: 1697912 B mapped to DROM (0 cache-disable)`). All animation reads are now cache-coherent `memcpy()` with zero cache disable.
+2. **Root Cause #2 (`15 KiB` Heap Fragmentation after TLS Handshake)**: Even with **`67 KiB`** total free internal RAM, `noise_ctrl` TLS fragmented the heap so the largest contiguous block was `15–16 KiB` — blocking both a single `20.6 KiB` TuanTuan `I8` canvas and a single `27.2 KiB` `I4` canvas, leaving the screen on `"Muse / 已連線"`.
+   - **Fix (2-Strip Split Buffers)**: Split TuanTuan `140×140` into two seamless `140×70` `I8` canvases (**`10,824 B` / `10.5 KiB` each** via `ttan_decode_current_split`) and split Horizon `320×170` into two seamless `320×85` `I4` canvases (**`13,664 B` / `13.3 KiB` each** via `desk.h` `fb_bot` + `crle_apply_packet_split`). Both now allocate 100% reliably even under `14–15 KiB` fragmentation.
+3. **Root Cause #3 (`Auto-sleep: 2 min` & Accidental Blue `MENU` Hijack)**: Default 2-minute auto-sleep blanked the USB desk clock, and a single bottom-right orange button press while `live_cover == false` fell through to Meta's `menu_button()`, opening the blue Settings `MENU` (which hides TuanTuan).
+   - **Fix**: Added 30s `muse_state_poke()` keep-awake on active Horizon desktop, immediate `muse_state_set_asleep(false)` on any button press, `lv_obj_move_foreground()` Z-order guarantee, and gated Settings `MENU` behind pressing **both orange buttons together**.
+4. **Measured Live Verification (`COM4`, 2026-12-27)**:
+   - Live image (`0x20000` only, NVS untouched): `3,018,752 B` (28% free), SHA-256 `f50ff14f2a8944669a643aa8e6814d0dd1e1535348d6e8d973a66ab09bc76d1f`.
+   - PDM candidate (`build-225-pdm`, NOT flashed): `3,018,752 B`, SHA-256 `26d62722f85d392a5d1617d0fa44b518f02496b0ae2aca8d7ec86daeb9646246`.
+   - Live boot log: `TUANTUAN MMAP OK` ➔ `TUANTUAN PACK OK` ➔ `TUANTUAN HOME 1` ➔ `TUANTUAN PAL+FRAME OK anim=1 -> anim=0` ➔ `OTA image validated` ➔ `link.register acked` ➔ `HORIZON WEATHER 3` ➔ `TUANTUAN HOME 1 FREE=43860 LARGEST=14336` ➔ `TUANTUAN PAL+FRAME OK anim=0 frame=29` ➔ steady `int=43K/14K dma=35K/14K`, **0 panics**.

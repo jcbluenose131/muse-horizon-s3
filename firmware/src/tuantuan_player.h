@@ -78,6 +78,9 @@ bool ttan_tick(ttan_player_t *p, int64_t now_ms);
 /* Stream-decode current frame into dst_pixels[TTAN_PIXELS]. Zero heap allocation. */
 bool ttan_decode_current(ttan_player_t *p, uint8_t *dst_pixels, size_t dst_cap, bool *palette_changed);
 
+/* Split-strip decode for zero-fragmentation heap (two 140x70 = 9,800 B buffers, 10.5 KiB each). */
+bool ttan_decode_current_split(ttan_player_t *p, uint8_t *top_pixels, uint8_t *bot_pixels, bool *palette_changed);
+
 /* Pure in-memory RLE decoder helper with strict bounds checks. */
 bool ttan_rle_decode_buf(const uint8_t *src, size_t src_len, uint8_t *dst, size_t expected_len);
 

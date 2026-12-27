@@ -192,6 +192,22 @@ def main() -> int:
         '        }',
     )
 
+    # 7b. Patch main/desk.h for zero-fragmentation split I4 strips (13.3 KiB x 2)
+    desk_h = main_dir / "desk.h"
+    patch_once(desk_h, "fb_bot", "static uint8_t *fb;", "static uint8_t *fb, *fb_bot;")
+    patch_once(
+        desk_h,
+        "y<85||!fb_bot",
+        "uint8_t *v=&fb[160*y+x/2];int a=colorindex(c);",
+        "uint8_t *v=(y<85||!fb_bot)?&fb[160*y+x/2]:&fb_bot[160*(y-85)+x/2];int a=colorindex(c);",
+    )
+    patch_once(
+        desk_h,
+        "fb_bot?13600:27200",
+        "memset(fb,0,27200);",
+        "if(fb){memset(fb,0,fb_bot?13600:27200);}\n if(fb_bot){memset(fb_bot,0,13600);}",
+    )
+
     # 8. Write clean unified main/live.inc (fixing duplicate wx225 bug + adding TuanTuan Page 0,
     #    HTML RLE overlay, Space Page 12, Bridge Page 13, and Voice RAM yield!)
     clean_live = r'''/* Horizon v2 Linked Mode: Mutually Exclusive Visual Memory Slot (0-PSRAM Safe)
@@ -204,10 +220,16 @@ def main() -> int:
 #include "flags.inc"
 #include "horizon_v2_rt.h"
 
-extern void hv2_bind_i4_fb(uint8_t *fb_ptr);
+extern void hv2_bind_i4_fb(uint8_t *fb_top, uint8_t *fb_bot);
+extern void muse_state_set_asleep(bool asleep);
+extern void muse_state_poke(void);
+extern bool muse_menu_is_open(void);
 
 /* Export thin I4 drawing helpers for horizon_v2_rt.c */
-void hv2_i4_clear(void) { if (fb) memset(fb, 0, 27200); }
+void hv2_i4_clear(void) {
+    if (fb) memset(fb, 0, fb_bot ? 13600 : 27200);
+    if (fb_bot) memset(fb_bot, 0, 13600);
+}
 void hv2_i4_box(int x, int y, int w, int h, int color) { if (fb) box(x, y, w, h, color); }
 void hv2_i4_label(int x, int y, int sz, int color, const char *s) { if (fb) label(x, y, sz, color, s); }
 void hv2_i4_line(int x0, int y0, int x1, int y1, int color) {
@@ -227,7 +249,9 @@ void hv2_i4_line(int x0, int y0, int x1, int y1, int color) {
 static atomic_bool live_cover;
 static atomic_int live_cmd;
 static lv_obj_t *live_panel;
+static lv_obj_t *live_panel_bot;
 static uint8_t *indexed;
+static uint8_t *indexed_bot;
 static atomic_bool meteo_active;
 static int64_t refresh225 = 10000;
 static int64_t return_time;
@@ -274,16 +298,19 @@ static void wx225(void *arg) {
 }
 
 static void free_i4_panel(void) {
-    hv2_bind_i4_fb(NULL);
+    hv2_bind_i4_fb(NULL, NULL);
     if (live_panel) { lv_obj_delete(live_panel); live_panel = NULL; }
+    if (live_panel_bot) { lv_obj_delete(live_panel_bot); live_panel_bot = NULL; }
     if (indexed) { free(indexed); indexed = fb = NULL; }
+    if (indexed_bot) { free(indexed_bot); indexed_bot = fb_bot = NULL; }
 }
 
 static void set_i4_default_palette(void) {
-    if (!live_panel) return;
+    if (!live_panel || !live_panel_bot) return;
     for (int i = 0; i < 16; i++) {
         lv_color32_t c = { .red = pal[i] >> 16, .green = pal[i] >> 8, .blue = pal[i], .alpha = 255 };
         lv_canvas_set_palette(live_panel, i, c);
+        lv_canvas_set_palette(live_panel_bot, i, c);
     }
 }
 
@@ -333,6 +360,7 @@ bool h225_panel(bool idle, bool available) {
     if (!available || !idle || ms < return_time || hv2_needs_ram_yield()) {
         hv2_tt_home_hide();
         if (live_panel) lv_obj_add_flag(live_panel, LV_OBJ_FLAG_HIDDEN);
+        if (live_panel_bot) lv_obj_add_flag(live_panel_bot, LV_OBJ_FLAG_HIDDEN);
         if (hv2_needs_ram_yield()) free_i4_panel();
         atomic_store(&live_cover, false);
         return false;
@@ -372,24 +400,42 @@ bool h225_panel(bool idle, bool available) {
         }
     }
 
-    /* Route B: Pages 1..14 or active HTML RLE -> 320x170 I4 Canvas (27.2 KiB) */
+    /* Route B: Pages 1..14 or active HTML RLE -> Split 320x85 I4 Canvases (2 x 13.3 KiB, 0-fragmentation!) */
     hv2_tt_home_hide();
     if (!live_panel) {
-        if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 27300 ||
-            esp_get_free_heap_size() < 61500) {
+        size_t ssz = 64 + 13600; /* 13,664 B per 320x85 strip */
+        if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < ssz + 256 ||
+            esp_get_free_heap_size() < 42000) {
             return false;
         }
-        indexed = heap_caps_calloc(1, 27264, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        if (!indexed) return false;
+        indexed = heap_caps_calloc(1, ssz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        indexed_bot = heap_caps_calloc(1, ssz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!indexed || !indexed_bot) { free_i4_panel(); return false; }
         live_panel = lv_canvas_create(lv_layer_top());
-        if (!live_panel) { free(indexed); indexed = NULL; return false; }
+        live_panel_bot = lv_canvas_create(lv_layer_top());
+        if (!live_panel || !live_panel_bot) { free_i4_panel(); return false; }
         fb = indexed + 64;
-        hv2_bind_i4_fb(fb);
-        lv_canvas_set_buffer(live_panel, indexed, 320, 170, LV_COLOR_FORMAT_I4);
+        fb_bot = indexed_bot + 64;
+        hv2_bind_i4_fb(fb, fb_bot);
+        lv_canvas_set_buffer(live_panel, indexed, 320, 85, LV_COLOR_FORMAT_I4);
         lv_obj_set_pos(live_panel, 0, 0);
         lv_obj_remove_flag(live_panel, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_move_foreground(live_panel);
+        lv_canvas_set_buffer(live_panel_bot, indexed_bot, 320, 85, LV_COLOR_FORMAT_I4);
+        lv_obj_set_pos(live_panel_bot, 0, 85);
+        lv_obj_remove_flag(live_panel_bot, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_move_foreground(live_panel_bot);
         set_i4_default_palette();
-        ESP_LOGI(TAG, "HORIZON CANVAS 1 FREE=%u", (unsigned)esp_get_free_heap_size());
+        ESP_LOGI(TAG, "HORIZON SPLIT CANVAS 1 FREE=%u LARGEST=%u",
+                 (unsigned)esp_get_free_heap_size(),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    }
+    {
+        static int64_t i4_poke_ms;
+        if (ms - i4_poke_ms >= 30000 || i4_poke_ms == 0) {
+            i4_poke_ms = ms;
+            muse_state_poke();
+        }
     }
 
     if (want_crle) {
@@ -398,8 +444,10 @@ bool h225_panel(bool idle, bool available) {
             for (int i = 0; i < 16; i++) {
                 lv_color32_t c = { .red = cpal[i] >> 16, .green = cpal[i] >> 8, .blue = cpal[i], .alpha = 255 };
                 lv_canvas_set_palette(live_panel, i, c);
+                lv_canvas_set_palette(live_panel_bot, i, c);
             }
             lv_obj_invalidate(live_panel);
+            lv_obj_invalidate(live_panel_bot);
         }
     } else if (cmd || ms - live_paint >= (v2_page == 7 && ms - flip_start < 700 ? 65 : 500)) {
         live_paint = ms;
@@ -417,11 +465,12 @@ bool h225_panel(bool idle, bool available) {
             if (panorama) {
                 for (int y = 0; y < 143; y++) {
                     int col = colorindex(skyrow[y]);
-                    for (int i = y * 160; i < (y + 1) * 160; i++) {
-                        int b = fb[i];
+                    uint8_t *row = (y < 85) ? (fb + y * 160) : (fb_bot + (y - 85) * 160);
+                    for (int i = 0; i < 160; i++) {
+                        int b = row[i];
                         if (!(b & 240)) b |= col << 4;
                         if (!(b & 15)) b |= col;
-                        fb[i] = b;
+                        row[i] = b;
                     }
                 }
             }
@@ -436,9 +485,11 @@ bool h225_panel(bool idle, bool available) {
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
         }
         lv_obj_invalidate(live_panel);
+        lv_obj_invalidate(live_panel_bot);
     }
 
     lv_obj_remove_flag(live_panel, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(live_panel_bot, LV_OBJ_FLAG_HIDDEN);
     atomic_store(&live_cover, true);
     return true;
 }
@@ -447,8 +498,17 @@ unsigned h225_panel_keys(unsigned ev, bool allow) {
     static int pressed;
     static int64_t when;
     int64_t ms = esp_timer_get_time() / 1000;
+    if (ev & 5) {
+        muse_state_set_asleep(false);
+        muse_state_poke();
+    }
+    /* When official Settings MENU is already open, let its buttons navigate normally */
+    if (muse_menu_is_open()) {
+        pressed = 0;
+        return ev;
+    }
     if (pressed) {
-        if (!allow || !atomic_load(&live_cover)) pressed = -1;
+        if (!allow) pressed = -1;
 #if CONFIG_MUSE_TDS3_PDM
         if (pressed == 4 && (ev & 1)) {
             atomic_store(&live_cmd, 3);
@@ -479,8 +539,15 @@ unsigned h225_panel_keys(unsigned ev, bool allow) {
         }
         return ev & ~15u;
     }
-    if (!allow || !atomic_load(&live_cover)) return ev;
-    if ((ev & 5) == 5) return ev & ~15u;
+    if (!allow) return ev;
+    /* Only open official Settings MENU when BOTH orange buttons are pressed together */
+    if ((ev & 5) == 5) return (ev & ~3u);
+    /* Prevent accidental single-press bottom-right button from opening official MENU even during brief cover reload */
+    if (!atomic_load(&live_cover)) {
+        if (ev & 4) { pressed = 4; when = ms; return ev & ~15u; }
+        if (ev & 1) { pressed = 1; when = ms; return ev & ~15u; }
+        return ev;
+    }
     if (ev & 4) { pressed = 4; when = ms; return ev & ~15u; }
     if (ev & 1) { pressed = 1; when = ms; return ev & ~15u; }
     return ev;
