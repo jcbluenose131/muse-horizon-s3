@@ -47,17 +47,29 @@ int  hv2_take_jump_page(void); /* -1 none, else target v2_page (1=Chat, 2=Transl
 bool hv2_crle_render_into(uint8_t *fb_buf, uint32_t out_pal[16]);
 bool hv2_crle_handle_key(int cmd, int64_t ms); /* returns true if consumed */
 
-/* Full-CJK LVGL pages (Pages 1=Chat, 2=Translate, 9=Space, 10=Bridge; 0 missing glyphs, 0 extra fb RAM) */
+/* Full-CJK + Vietnamese LVGL pages (v3.0 streamlined layout):
+ *   Page 0: Unified Companion Home (TuanTuan + compact info + live chat marquee)
+ *   Page 1: Bilingual Translate (20px large Vietnamese/Japanese/English target)
+ *   Page 2: Live TradingView Financial Market (autonomous + Muse-customizable tickers)
+ *   Page 3: Muse Space (3 independent NVS slots: kpi/bars/spark/list)
+ *   Page 10: Smart Home Bridge (dynamically hidden from cycle when 0 devices enrolled)
+ */
 void hv2_lv_page_hide(void);
 bool hv2_lv_chat_tick(int64_t ms, bool force);
 bool hv2_chat_key(int cmd);
 bool hv2_lv_translate_tick(int64_t ms, bool force);
 bool hv2_translate_key(int cmd);
+bool hv2_lv_market_tick(int64_t ms, time_t utc, bool force);
+bool hv2_market_key(int cmd);
+bool hv2_market_wants_fetch(int64_t ms);
+void hv2_market_fetch_sync(void);
 bool hv2_lv_space_tick(int64_t ms, time_t utc, bool force);
 bool hv2_space_key(int cmd);
+bool hv2_space_step_bottom(int dir); /* +1 single-click next, -1 double-click prev */
 bool hv2_space_handle_bottom_short(void);
 bool hv2_lv_bridge_tick(int64_t ms, bool force);
 bool hv2_bridge_key(int cmd);
+int  hv2_bridge_count(void);
 
 /* TuanTuan 256-color default home screen (Page 0): manages its own 20.6 KiB I8 canvas + LVGL labels.
  * Must NEVER coexist with live_panel (I4 canvas). Call hv2_tt_home_hide() before allocating I4! */

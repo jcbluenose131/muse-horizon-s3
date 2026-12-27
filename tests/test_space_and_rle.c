@@ -130,23 +130,27 @@ int main(void)
         .id = "trip", .title = "出門清單", .source = "Muse",
         .top_act = "check_item",
     };
-    strcpy(lst.items[0].label, "護照"); strcpy(lst.items[1].label, "充電器");
+    strcpy(lst.items[0].id, "passport"); strcpy(lst.items[0].label, "護照・待確認");
+    strcpy(lst.items[1].id, "charger");  strcpy(lst.items[1].label, "超長中文標籤測試不應該在八個字就被切斷");
     assert(space_upsert(&st, 1, &lst));
 
     char act[32]; int item_idx = -1;
     assert(space_handle_button(&st, 1, act, sizeof(act), &item_idx));
     assert(strcmp(act, "check_item") == 0 && item_idx == 0 && st.slots[1].items[0].checked == 1);
 
-    /* Re-push same checklist title -> local checkmark MUST survive (unless force_reset=true) */
+    /* FW-04: Re-push same checklist with changed label text -> stable item.id MUST preserve checkmark! */
+    strcpy(lst.items[0].label, "護照・已更新狀態");
     assert(space_upsert(&st, 1, &lst));
     assert(st.slots[1].items[0].checked == 1);
     assert(space_upsert_ex(&st, 1, &lst, true));
     assert(st.slots[1].items[0].checked == 0);
     assert(space_handle_button(&st, 1, act, sizeof(act), &item_idx)); /* re-check item 0 */
 
-    /* Bottom short press on LIST: move cursor down, exit only after last item */
-    assert(space_list_next_or_exit(&st) == true && st.slots[1].cursor == 1);
-    assert(space_list_next_or_exit(&st) == false && st.slots[1].cursor == 0);
+    /* FW-01 + FW-02: Bottom single-click moves down, exits at last item KEEPING cursor; double-click moves UP! */
+    assert(space_list_step(&st, +1) == true && st.slots[1].cursor == 1);
+    assert(space_list_step(&st, +1) == false && st.slots[1].cursor == 1); /* cursor persisted! */
+    assert(space_list_step(&st, -1) == true && st.slots[1].cursor == 0);
+    assert(space_list_step(&st, -1) == false && st.slots[1].cursor == 0); /* at first -> prev page */
 
     assert(!space_handle_button(&st, 3, act, sizeof(act), &item_idx));
     assert(st.slots[1].cursor == 1);
