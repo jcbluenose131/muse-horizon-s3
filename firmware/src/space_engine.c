@@ -34,7 +34,7 @@ bool space_upsert_ex(space_store_t *st, int slot_idx, const space_slot_t *incomi
     copy.active = 1;
     if (copy.cursor >= SPACE_MAX_ITEMS) copy.cursor = 0;
 
-    /* Preserve user's locally toggled checkmarks & cursor when Muse re-pushes the same LIST card */
+    /* Preserve user's locally toggled checkmarks (match stable id first, fallback label) & cursor */
     bool same_list = (!force_reset && prev->active && prev->mode == SPACE_MODE_LIST &&
                       copy.mode == SPACE_MODE_LIST &&
                       ((prev->id[0] && copy.id[0] && strcmp(prev->id, copy.id) == 0) ||
@@ -44,10 +44,22 @@ bool space_upsert_ex(space_store_t *st, int slot_idx, const space_slot_t *incomi
             copy.cursor = prev->cursor < copy.item_count ? prev->cursor : (uint8_t)(copy.item_count - 1);
         }
         for (int i = 0; i < copy.item_count; i++) {
-            for (int j = 0; j < prev->item_count; j++) {
-                if (prev->items[j].label[0] && strcmp(copy.items[i].label, prev->items[j].label) == 0) {
-                    copy.items[i].checked = prev->items[j].checked;
-                    break;
+            bool matched = false;
+            if (copy.items[i].id[0]) {
+                for (int j = 0; j < prev->item_count; j++) {
+                    if (prev->items[j].id[0] && strcmp(copy.items[i].id, prev->items[j].id) == 0) {
+                        copy.items[i].checked = prev->items[j].checked;
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (!matched && copy.items[i].label[0]) {
+                for (int j = 0; j < prev->item_count; j++) {
+                    if (prev->items[j].label[0] && strcmp(copy.items[i].label, prev->items[j].label) == 0) {
+                        copy.items[i].checked = prev->items[j].checked;
+                        break;
+                    }
                 }
             }
         }
@@ -70,17 +82,31 @@ bool space_upsert(space_store_t *st, int slot_idx, const space_slot_t *incoming)
     return space_upsert_ex(st, slot_idx, incoming, false);
 }
 
-bool space_list_next_or_exit(space_store_t *st)
+bool space_list_step(space_store_t *st, int dir)
 {
     if (!st || st->privacy_cover) return false;
     space_slot_t *s = &st->slots[st->active_slot];
     if (!s->active || s->mode != SPACE_MODE_LIST || s->item_count <= 1) return false;
-    if (s->cursor + 1u < s->item_count) {
-        s->cursor++;
-        return true; /* consumed: stay on list page, highlight next row */
+    if (dir > 0) {
+        if (s->cursor + 1u < s->item_count) {
+            s->cursor++;
+            return true; /* moved down */
+        }
+        return false; /* at last item: keep cursor (FW-02), let caller advance page */
     }
-    s->cursor = 0; /* wrap cleanly for next visit, let caller advance to next page */
+    if (dir < 0) {
+        if (s->cursor > 0) {
+            s->cursor--;
+            return true; /* moved up */
+        }
+        return false; /* at first item: let caller go to prev page */
+    }
     return false;
+}
+
+bool space_list_next_or_exit(space_store_t *st)
+{
+    return space_list_step(st, +1);
 }
 
 bool space_clear_slot(space_store_t *st, int slot_idx)

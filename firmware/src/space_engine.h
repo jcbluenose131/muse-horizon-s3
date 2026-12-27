@@ -35,9 +35,10 @@ typedef enum {
 } space_color_t;
 
 typedef struct {
-    char label[25];
-    char value[19];
-    char delta[13];
+    char id[17];      /* FW-04: optional stable item id for checkmark preservation */
+    char label[64];   /* FW-06: full-width UTF-8 label (up to 21 CJK / 63 Latin chars) */
+    char value[28];
+    char delta[16];
     uint8_t color;    /* space_color_t */
     uint8_t pct;      /* 0..100 for SPACE_MODE_BARS */
     uint8_t checked;  /* 0 or 1 for SPACE_MODE_LIST */
@@ -49,10 +50,10 @@ typedef struct {
     uint8_t mood;          /* 0..4 -> tt_state_t */
     uint8_t item_count;    /* 0..SPACE_MAX_ITEMS */
     uint8_t spark_count;   /* 0..SPACE_MAX_SPARK */
-    uint8_t cursor;        /* active row index for LIST */
+    uint8_t cursor;        /* active row index for LIST (persisted across page visits, FW-02) */
     char id[25];
-    char title[37];
-    char source[25];       /* e.g. "TradingView", "Muse Flight", "VN Card" */
+    char title[56];        /* FW-06: up to 18 CJK chars */
+    char source[25];       /* e.g. "TradingView", "Muse" */
     char top_act[25];
     char bot_act[25];
     uint32_t updated_utc;  /* epoch seconds when pushed */
@@ -62,28 +63,31 @@ typedef struct {
 } space_slot_t;
 
 typedef struct {
-    uint32_t magic;        /* 0x53504331 "SPC1" */
+    uint32_t magic;        /* 0x53504332 "SPC2" */
     uint8_t active_slot;   /* 0..2 */
     uint8_t privacy_cover; /* 1 = hide Space details in public */
     uint16_t reserved;
     space_slot_t slots[SPACE_MAX_SLOTS];
 } space_store_t;
 
-#define SPACE_STORE_MAGIC 0x53504331u
+#define SPACE_STORE_MAGIC_V1 0x53504331u
+#define SPACE_STORE_MAGIC    0x53504332u
 
 void space_store_init(space_store_t *st);
 bool space_store_validate(const space_store_t *st);
 
-/* Upsert a Space into slot (0..2). Preserves local LIST checkmarks on matching title/id+label. */
+/* Upsert a Space into slot (0..2). Preserves local LIST checkmarks by item.id (fallback label) & cursor. */
 bool space_upsert(space_store_t *st, int slot_idx, const space_slot_t *incoming);
 bool space_upsert_ex(space_store_t *st, int slot_idx, const space_slot_t *incoming, bool force_reset);
 bool space_clear_slot(space_store_t *st, int slot_idx);
 
-/* Advance cursor in active LIST slot; returns true if moved to next item, false at last item (reset to 0 so caller exits page). */
-bool space_list_next_or_exit(space_store_t *st);
-
 /* Cycle active slot to next active one (returns true if changed). */
 bool space_next_slot(space_store_t *st);
+
+/* Step cursor in active LIST slot (dir=+1 next, dir=-1 prev). Keeps cursor persisted on exit (FW-02).
+ * Returns true if moved within list, false if at boundary so caller navigates next/prev page. */
+bool space_list_step(space_store_t *st, int dir);
+bool space_list_next_or_exit(space_store_t *st);
 
 /* Handle orange button on active Space:
  * key_id: 1=top short, 2=top long, 3=bottom short.

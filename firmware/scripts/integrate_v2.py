@@ -57,22 +57,50 @@ def main() -> int:
             )
         print("  [OK]   Added v2 C sources to CMakeLists.txt")
 
-    # 3. Export caption_font() accessor from muse_ui.c + wire hv2_enroll overlay
+    # 2b. Compile Montserrat 4-bpp Vietnamese fonts (14px & 20px) into muse component (FW-12 + FW-13!)
+    muse_cm = SDK_ESP32 / "components/muse/CMakeLists.txt"
+    patch_once(
+        muse_cm,
+        "hv2_vi_fonts",
+        '    if(CONFIG_MUSE_UI_LANG_VI)\n        # Montserrat\'s Vietnamese letters, for the menu and the pairing card\n        list(APPEND srcs "fonts/muse_font_vi_12.c" "fonts/muse_font_vi_14.c"\n                         "fonts/muse_font_vi_20.c" "fonts/muse_font_vi_28.c")\n    endif()',
+        '    if(CONFIG_MUSE_UI_LANG_VI)\n        # Montserrat\'s Vietnamese letters, for the menu and the pairing card\n        list(APPEND srcs "fonts/muse_font_vi_12.c" "fonts/muse_font_vi_14.c"\n                         "fonts/muse_font_vi_20.c" "fonts/muse_font_vi_28.c")\n    else()\n        # hv2_vi_fonts: enable smooth 4-bpp Vietnamese tone marks (14px & 20px) for Horizon Translate & UI\n        list(APPEND srcs "fonts/muse_font_vi_14.c" "fonts/muse_font_vi_20.c")\n    endif()',
+    )
+
+    # 3. Export proportional Latin + Vietnamese + Full-CJK font chains from muse_ui.c
     patch_once(
         ui_c,
         "hv2_caption_font",
         "static const lv_font_t *caption_font(void)",
-        "const lv_font_t *hv2_caption_font(void);\nstatic const lv_font_t *caption_font(void)",
+        "const lv_font_t *hv2_caption_font(void);\nconst lv_font_t *hv2_translate_big_font(void);\nstatic const lv_font_t *caption_font(void)",
     )
-    patch_once(
-        ui_c,
-        "const lv_font_t *hv2_caption_font(void){",
-        "passcode_screens_tick();",
-        "passcode_screens_tick();",
-    )
-    # Add proportional Latin (Montserrat 14 w/ LV_SYMBOL_OK) + Full-CJK fallback definition
     ui_txt = ui_c.read_text(encoding="utf-8")
-    prop_fn = (
+    v3_font_fn = (
+        "\nextern const lv_font_t muse_font_vi_14;\n"
+        "extern const lv_font_t muse_font_vi_20;\n"
+        "const lv_font_t *hv2_caption_font(void)\n"
+        "{\n"
+        "    static lv_font_t prop_font, vi14;\n"
+        "    if (!prop_font.get_glyph_dsc) {\n"
+        "        vi14 = muse_font_vi_14;\n"
+        "        vi14.fallback = caption_font();\n"
+        "        prop_font = lv_font_montserrat_14;\n"
+        "        prop_font.fallback = &vi14;\n"
+        "    }\n"
+        "    return &prop_font;\n"
+        "}\n"
+        "const lv_font_t *hv2_translate_big_font(void)\n"
+        "{\n"
+        "    static lv_font_t big_font, vi20;\n"
+        "    if (!big_font.get_glyph_dsc) {\n"
+        "        vi20 = muse_font_vi_20;\n"
+        "        vi20.fallback = caption_font();\n"
+        "        big_font = lv_font_montserrat_20;\n"
+        "        big_font.fallback = &vi20;\n"
+        "    }\n"
+        "    return &big_font;\n"
+        "}\n"
+    )
+    old_prop_fn = (
         "\nconst lv_font_t *hv2_caption_font(void)\n"
         "{\n"
         "    static lv_font_t prop_font;\n"
@@ -84,13 +112,15 @@ def main() -> int:
         "}\n"
     )
     old_fn = "\nconst lv_font_t *hv2_caption_font(void)\n{\n    return caption_font();\n}\n"
-    if "prop_font = lv_font_montserrat_14;" not in ui_txt:
-        if old_fn in ui_txt:
-            ui_txt = ui_txt.replace(old_fn, prop_fn, 1)
+    if "hv2_translate_big_font(void)\n{" not in ui_txt:
+        if old_prop_fn in ui_txt:
+            ui_txt = ui_txt.replace(old_prop_fn, v3_font_fn, 1)
+        elif old_fn in ui_txt:
+            ui_txt = ui_txt.replace(old_fn, v3_font_fn, 1)
         else:
-            ui_txt += prop_fn
+            ui_txt += v3_font_fn
         ui_c.write_text(ui_txt, encoding="utf-8")
-        print("  [OK]   Upgraded hv2_caption_font() -> proportional Montserrat 14 + Full-CJK fallback")
+        print("  [OK]   Upgraded hv2_caption_font() + hv2_translate_big_font() with 4-bpp Vietnamese + CJK")
 
     # Hook bridge enrollment approval card into muse_ui.c view selector
     patch_once(
@@ -218,6 +248,18 @@ def main() -> int:
     )
     patch_once(
         nc_cpp,
+        '"horizon.market.set"',
+        '    add_command(commands, "device.health",',
+        '''    {
+        cJSON *r=cJSON_CreateObject(),*o=cJSON_CreateObject();
+        cJSON_AddItemToObject(r,"tickers",string_param("Comma-separated 1..4 TradingView tickers e.g. TWSE:2330,TVC:GOLD,FX_IDC:USDTWD,BITSTAMP:BTCUSD"));
+        cJSON_AddItemToObject(o,"labels",string_param("Optional comma-separated Traditional Chinese display labels"));
+        add_command(commands,"horizon.market.set","Update the 4 live TradingView financial/commodity tickers displayed on Page 2 (persisted in NVS).",r,o);
+    }
+    add_command(commands, "device.health",''',
+    )
+    patch_once(
+        nc_cpp,
         '"horizon.chat"',
         '    add_command(commands, "device.health",',
         '''    {
@@ -281,19 +323,28 @@ def main() -> int:
         )
         ds = ds.replace(
             'snprintf(s,64,"%02d / 12",page+1);',
-            'snprintf(s,64,"%02d / 11",hv2_disp_page>0?hv2_disp_page:(page+1));',
+            'snprintf(s,64,"%02d / 10",hv2_disp_page>0?hv2_disp_page:(page+1));',
         )
         desk_h.write_text(ds, encoding="utf-8")
-        print("  [OK]   Patched desk.h (5-strip 320x34 I4 + 11-page counter)")
+        print("  [OK]   Patched desk.h (5-strip 320x34 I4 + 10-page counter)")
     else:
-        print("  [SKIP] desk.h already has 5-strip fb_s[5]")
+        if '"%02d / 11"' in ds:
+            ds = ds.replace('"%02d / 11"', '"%02d / 10"')
+            desk_h.write_text(ds, encoding="utf-8")
+            print("  [OK]   Updated desk.h page denominator to / 10")
+        else:
+            print("  [SKIP] desk.h already has 5-strip fb_s[5]")
 
-    # 8. Write clean unified main/live.inc (5-strip I4 + 4-strip TuanTuan + immediate SNTP + HTTPS Date fallback!)
-    clean_live = r'''/* Horizon v2.4 Linked Mode: Ultra-Fragmentation-Proof Strip Engine (0-PSRAM Safe)
- *   - Page 0 (Default): 4 x 140x35 256-color I8 TuanTuan (5.78 KiB per strip) + LVGL Big Clock
- *   - Pages 1, 2, 9, 10: Native Full-CJK LVGL (0 extra fb RAM, 3500+ Traditional Chinese glyphs)
- *   - Pages 3..8 & HTML RLE: 5 x 320x34 16-color I4 Strips (5.37 KiB per strip, 100% alloc-safe!)
- *   - Immediate SNTP (time.google.com) + HTTPS Date: header fallback in wx225() (0 time-sync deadlock!)
+    # 8. Write clean unified main/live.inc (v3.0: 10-page companion layout, double-click Prev Page,
+    #    autonomous TradingView market task, dynamic Bridge hide, 5-strip I4 + 4-strip TuanTuan!)
+    clean_live = r'''/* Horizon v3.0 Linked Mode: Ultra-Fragmentation-Proof Companion Engine (0-PSRAM Safe)
+ *   - Page 0 (Home): 4 x 5.78 KiB TuanTuan + Date/Temp/Humid + Live Chat Marquee (FW-14)
+ *   - Page 1: Bilingual Translate (20px 4-bpp Vietnamese + CJK, FW-12+13)
+ *   - Page 2: Autonomous TradingView Financial Market (customizable via horizon.market.set, FW-11)
+ *   - Page 3: Muse Space (3 independent NVS slots: kpi/bars/spark/list, FW-01..10)
+ *   - Pages 4..9: Sunrise, Weather, Flip Clock, Pomodoro, Stopwatch, World Meeting (5 x 5.37 KiB I4)
+ *   - Page 10: Smart Home Bridge (dynamically hidden from rotation when 0 devices enrolled!)
+ *   - Global Bottom-Right Double-Click (<280ms) = Previous Page (or List Previous Item)!
  */
 #include "lvgl.h"
 #include "config_store.h"
@@ -326,6 +377,7 @@ void hv2_i4_line(int x0, int y0, int x1, int y1, int color) {
 
 static atomic_bool live_cover;
 static atomic_int live_cmd;
+static atomic_llong s_bot_pending_ms; /* FW-01: 280ms double-click detector for Prev Page / Prev Item */
 static lv_obj_t *live_strips[5];
 static uint8_t *indexed_s[5];
 static atomic_bool meteo_active;
@@ -334,14 +386,18 @@ static int64_t refresh225 = 5500;
 static int64_t return_time;
 static int64_t live_paint;
 static int s_last_logged_page = -1;
-/* Clean 11-page purposeful desk cycle (shared contract with Flagship P4 #226):
- *   0=TuanTuan Home(01/11), 1=Muse Chat(02/11), 2=Translate(03/11), 3=Sunrise(04/11),
- *   4=Weather(05/11), 5=Flip Clock(06/11), 6=Pomodoro(07/11), 7=Stopwatch(08/11),
- *   8=Meeting(09/11), 9=Muse Space(10/11), 10=Bridge(11/11)
+/* Streamlined v3.0 page map (top-4 most used pages adjacent; Bridge hidden when 0 enrolled!):
+ *   0=Companion Home (TuanTuan+Info+Marquee Chat), 1=Translate(20px VN/JP/EN),
+ *   2=TradingView Market, 3=Muse Space(3 slots), 4=Sunrise, 5=Weather,
+ *   6=Flip Clock, 7=Pomodoro, 8=Stopwatch, 9=Meeting, 10=Bridge(dynamic)
  */
 static int v2_page = 0;
-static const int k_desk_map[11] = { -1, -1, -1, 0, 1, 6, 3, 4, 7, -1, -1 };
-#define V2_TOTAL_PAGES 11
+static const int k_desk_map[11] = { -1, -1, -1, -1, 0, 1, 6, 3, 4, 7, -1 };
+#define V2_MAX_PAGES 11
+
+static int v2_active_pages(void) {
+    return hv2_bridge_count() > 0 ? 11 : 10;
+}
 
 static void ensure_sntp_started(void) {
     if (s_sntp_started_v2 || time(NULL) > 1700000000) return;
@@ -400,8 +456,14 @@ static void wx225(void *arg) {
     }
     ESP_LOGI(TAG, "HORIZON WEATHER %d T=%d,%d,%d", count, report[0].temp, report[1].temp, report[2].temp);
     if (count == 0) {
-        refresh225 = esp_timer_get_time() / 1000 + 12000; /* fast 12s retry if first fetch missed */
+        refresh225 = esp_timer_get_time() / 1000 + 12000;
     }
+    atomic_store(&meteo_active, false);
+    vTaskDelete(NULL);
+}
+
+static void mkt225(void *arg) {
+    hv2_market_fetch_sync();
     atomic_store(&meteo_active, false);
     vTaskDelete(NULL);
 }
@@ -439,7 +501,17 @@ bool h225_panel(bool idle, bool available) {
     hv2_init_once();
     ensure_sntp_started();
     int64_t ms = esp_timer_get_time() / 1000;
+
+    /* Flush pending bottom-right single-click if 280ms double-click window elapsed */
+    int64_t pend = atomic_load(&s_bot_pending_ms);
+    if (pend > 0 && ms - pend >= 280) {
+        if (atomic_compare_exchange_strong(&s_bot_pending_ms, &pend, 0)) {
+            atomic_store(&live_cmd, 1);
+        }
+    }
+
     int cmd = atomic_exchange(&live_cmd, 0);
+    int total_pages = v2_active_pages();
     load225();
 
     static int shown = -1;
@@ -458,29 +530,37 @@ bool h225_panel(bool idle, bool available) {
             warning = 0; started = -1; remain = 60000LL * focus[preset];
             hv2_notify_muse_done();
         } else if (cmd == 4) {
-            /* Bottom long press -> Home (Page 0 TuanTuan) */
+            /* Bottom long press -> Companion Home (Page 0) */
             v2_page = 0;
             hv2_tt_event(TT_STATE_WAKE, 2000, TT_STATE_IDLE);
         } else if (cmd == 1) {
-            /* Bottom short press: in Muse Space LIST mode advance cursor until last item, else Next page */
-            if (v2_page == 9 && hv2_space_handle_bottom_short()) {
-                /* consumed: moved cursor to next item in checklist */
+            /* Bottom single-click: in Space LIST move down until last item, else Next page */
+            if (v2_page == 3 && hv2_space_step_bottom(+1)) {
+                /* consumed: next item */
             } else {
-                v2_page = (v2_page + 1) % V2_TOTAL_PAGES;
+                v2_page = (v2_page + 1) % total_pages;
                 if (v2_page == 0 && !hv2_has_tuantuan()) v2_page = 1;
+            }
+        } else if (cmd == 5) {
+            /* FW-01: Bottom double-click -> in Space LIST move UP (or Prev page at item 0), else Prev page! */
+            if (v2_page == 3 && hv2_space_step_bottom(-1)) {
+                /* consumed: previous item */
+            } else {
+                v2_page = (v2_page - 1 + total_pages) % total_pages;
+                if (v2_page == 0 && !hv2_has_tuantuan()) v2_page = total_pages - 1;
             }
         } else if (v2_page == 0) {
             if (cmd == 2) { place = (place + 1) % 3; hv2_tt_event(TT_STATE_WAKE, 1500, TT_STATE_IDLE); }
-            else if (cmd == 3) { v2_page = 9; } /* Top long on Home -> jump to Muse Space */
+            else if (cmd == 3) { v2_page = 3; } /* Top long on Home -> direct jump to Muse Space! */
         } else if (v2_page == 1) {
-            hv2_chat_key(cmd);
-        } else if (v2_page == 2) {
             hv2_translate_key(cmd);
-        } else if (v2_page == 9) {
+        } else if (v2_page == 2) {
+            hv2_market_key(cmd);
+        } else if (v2_page == 3) {
             hv2_space_key(cmd);
         } else if (v2_page == 10) {
             hv2_bridge_key(cmd);
-        } else if (v2_page >= 3 && v2_page <= 8) {
+        } else if (v2_page >= 4 && v2_page <= 9) {
             page = k_desk_map[v2_page];
             key(cmd - 1, ms);
         }
@@ -497,7 +577,7 @@ bool h225_panel(bool idle, bool available) {
 
     if (atomic_load(&meteo_active)) return false;
 
-    /* Periodic Open-Meteo 3-city + HTTPS Date time fallback refresh (NO clock deadlock!) */
+    /* Background HTTPS tasks (weather + TradingView market) cleanly borrow visual RAM */
     if (ms >= refresh225 && !warning && due_first(time(NULL)) < 0 && !cmd) {
         wifi_ap_record_t ap;
         if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
@@ -521,12 +601,29 @@ bool h225_panel(bool idle, bool available) {
         }
     }
 
+    if (hv2_market_wants_fetch(ms) && !warning && due_first(time(NULL)) < 0 && !cmd) {
+        wifi_ap_record_t ap;
+        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+            atomic_store(&live_cover, false);
+            hv2_tt_home_hide();
+            hv2_lv_page_hide();
+            free_i4_panel();
+            if (esp_get_free_heap_size() > 54000) {
+                atomic_store(&meteo_active, true);
+                if (xTaskCreate(mkt225, "mkt", 8192, NULL, 2, NULL) != pdPASS) {
+                    atomic_store(&meteo_active, false);
+                }
+            }
+            return false;
+        }
+    }
+
     bool jumped = false;
-    { int jp = hv2_take_jump_page(); if (jp >= 0 && jp < V2_TOTAL_PAGES) { v2_page = jp; jumped = true; } }
+    { int jp = hv2_take_jump_page(); if (jp >= 0 && jp < V2_MAX_PAGES) { v2_page = jp; jumped = true; } }
     bool want_crle = hv2_crle_wants_screen();
     bool need_i4 = hv2_crle_wants_i4_bind();
 
-    /* Route A: Default Page 0 -> TuanTuan 256-color Home (4 x 5.78 KiB I8 strips) */
+    /* Route A: Default Page 0 -> Unified Companion Home (TuanTuan + Date/Temp/Humid + Live Marquee Chat!) */
     if (v2_page == 0 && hv2_has_tuantuan() && !need_i4) {
         hv2_lv_page_hide();
         free_i4_panel();
@@ -544,14 +641,14 @@ bool h225_panel(bool idle, bool available) {
         }
     }
 
-    /* Route B: Pages 1(Chat), 2(Translate), 9(Space), 10(Bridge) -> Full-CJK LVGL (0 extra fb RAM) */
-    if ((v2_page == 1 || v2_page == 2 || v2_page == 9 || v2_page == 10) && !need_i4) {
+    /* Route B: Pages 1(Translate), 2(Market), 3(Space), 10(Bridge) -> Proportional VN+CJK LVGL */
+    if ((v2_page == 1 || v2_page == 2 || v2_page == 3 || v2_page == 10) && !need_i4) {
         hv2_tt_home_hide();
         free_i4_panel();
         bool force_lv = jumped || cmd != 0;
-        bool ok = (v2_page == 1) ? hv2_lv_chat_tick(ms, force_lv)
-                : (v2_page == 2) ? hv2_lv_translate_tick(ms, force_lv)
-                : (v2_page == 9) ? hv2_lv_space_tick(ms, time(NULL), force_lv)
+        bool ok = (v2_page == 1) ? hv2_lv_translate_tick(ms, force_lv)
+                : (v2_page == 2) ? hv2_lv_market_tick(ms, time(NULL), force_lv)
+                : (v2_page == 3) ? hv2_lv_space_tick(ms, time(NULL), force_lv)
                                  : hv2_lv_bridge_tick(ms, force_lv);
         if (ok) {
             log_page_ok(v2_page, "LVGL", force_lv);
@@ -560,7 +657,7 @@ bool h225_panel(bool idle, bool available) {
         }
     }
 
-    /* Route C: Pages 3..8 or active HTML RLE -> 5 x 320x34 I4 Strips (5.37 KiB each, 0-fragmentation!) */
+    /* Route C: Pages 4..9 or active HTML RLE -> 5 x 320x34 I4 Strips (5.37 KiB each, 0-fragmentation!) */
     hv2_tt_home_hide();
     hv2_lv_page_hide();
     if (!live_strips[0]) {
@@ -608,12 +705,12 @@ bool h225_panel(bool idle, bool available) {
             }
             for (int s = 0; s < 5; s++) lv_obj_invalidate(live_strips[s]);
         }
-    } else if (jumped || cmd || ms - live_paint >= (v2_page == 5 && ms - flip_start < 700 ? 65 : 500)) {
+    } else if (jumped || cmd || ms - live_paint >= (v2_page == 6 && ms - flip_start < 700 ? 65 : 500)) {
         live_paint = ms;
         set_i4_default_palette();
         time_t current = time(NULL);
         shown = due_first(current); displayed = shown >= 0 ? peek225(shown) : 0;
-        page = (v2_page >= 3 && v2_page <= 8) ? k_desk_map[v2_page] : 0;
+        page = (v2_page >= 4 && v2_page <= 9) ? k_desk_map[v2_page] : 0;
         hv2_disp_page = v2_page + 1;
         portENTER_CRITICAL(&wx_lock); memcpy(wx, report, sizeof wx); portEXIT_CRITICAL(&wx_lock);
         desk_render(ms, current);
@@ -650,6 +747,7 @@ unsigned h225_panel_keys(unsigned ev, bool allow) {
     /* When official Settings MENU is already open, let its buttons navigate normally */
     if (muse_menu_is_open()) {
         pressed = 0;
+        atomic_store(&s_bot_pending_ms, 0);
         return ev;
     }
     if (pressed) {
@@ -677,8 +775,22 @@ unsigned h225_panel_keys(unsigned ev, bool allow) {
 #if CONFIG_MUSE_TDS3_PDM
                 if (pressed == 1 && longpress) { pressed = 0; return ev & ~15u; }
 #endif
-                int choice = pressed == 4 ? (longpress ? 4 : 1) : (longpress ? 3 : 2);
-                atomic_store(&live_cmd, choice);
+                if (pressed == 4) {
+                    if (longpress) {
+                        atomic_store(&s_bot_pending_ms, 0);
+                        atomic_store(&live_cmd, 4); /* Bottom long -> Home */
+                    } else {
+                        int64_t prev = atomic_exchange(&s_bot_pending_ms, 0);
+                        if (prev > 0 && ms - prev <= 280) {
+                            atomic_store(&live_cmd, 5); /* FW-01: Double-click -> Prev Page / Prev Item! */
+                        } else {
+                            atomic_store(&s_bot_pending_ms, ms); /* Arm 280ms single-click window */
+                        }
+                    }
+                } else {
+                    atomic_store(&s_bot_pending_ms, 0);
+                    atomic_store(&live_cmd, longpress ? 3 : 2);
+                }
             }
             pressed = 0;
         }
@@ -686,20 +798,14 @@ unsigned h225_panel_keys(unsigned ev, bool allow) {
     }
     if (!allow) return ev;
     /* Only open official Settings MENU when BOTH orange buttons are pressed together */
-    if ((ev & 5) == 5) return (ev & ~3u);
-    /* Prevent accidental single-press bottom-right button from opening official MENU even during brief cover reload */
-    if (!atomic_load(&live_cover)) {
-        if (ev & 4) { pressed = 4; when = ms; return ev & ~15u; }
-        if (ev & 1) { pressed = 1; when = ms; return ev & ~15u; }
-        return ev;
-    }
+    if ((ev & 5) == 5) { atomic_store(&s_bot_pending_ms, 0); return (ev & ~3u); }
     if (ev & 4) { pressed = 4; when = ms; return ev & ~15u; }
     if (ev & 1) { pressed = 1; when = ms; return ev & ~15u; }
     return ev;
 }
 '''
     (main_dir / "live.inc").write_text(clean_live, encoding="utf-8")
-    print("  [OK]   Wrote unified clean Horizon v2.4 live.inc")
+    print("  [OK]   Wrote unified clean Horizon v3.0 live.inc")
     return 0
 
 

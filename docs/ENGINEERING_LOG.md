@@ -168,3 +168,30 @@ Caught during Eric's live Muse-pushed checklist test (`恬恬追蹤清單` photo
 4. **Signed Binaries**:
    - Live (`build-muse-tds3-pdm`, `0x20000` only): `3,018,752 B` (28% free), SHA-256 `bf26a226a1104508425150ef008c8bcc7c4178592aafe6f5d4a45a4a1bac400d`.
    - PDM Mic Candidate (`build-225-pdm`): `3,018,752 B` (28% free), SHA-256 `2b880dbc716194590084c0076e653f8405dbbd7ce72ba7c74d83ee71980d69bb`.
+
+---
+
+## v3.0 Full FW-01..FW-14 Overhaul — Companion Marquee Home, 4-bpp Vietnamese 20px, Autonomous TradingView & 3-Slot Fix (2026-12-27)
+
+Resolved all 14 items from Eric & Meta Muse's joint field-challenge audit (`Horizon_S3_韌體改進清單.md`, `FW-01`..`FW-14`) plus `html2rle.py` VM discovery:
+1. **FW-01 / FW-02 / FW-03 (Navigation Ergonomics)**:
+   - Added **global bottom-right double-click (`<= 280 ms`) = Previous Page** (and **Previous Item** inside `SPACE_MODE_LIST`).
+   - Persisted list `cursor` across page exits (no more reset to item 0) + added **gold border (`#FFBE61`) exit warning** on the last list item.
+   - Dynamically hides Page 10 (`智慧家電橋接`) from the rotation whenever `hv2_bridge_count() == 0` -> streamlined **10-page rotation** with the top 4 pages adjacent (`00 Home+Chat -> 01 Translate -> 02 Market -> 03 Space`).
+2. **FW-04 / FW-06 / FW-07 / FW-08 (Space Engine v2 + Critical 3-Slot String Fix)**:
+   - Root cause of **FW-08**: `noise_control.cpp` declared `slot` as string, so the gateway sent `"slot":"1"`, while `horizon_v2_rt.c` only checked `cJSON_IsNumber()` and fell back to `0`! Added universal `json_int()` / `json_u32()` / `json_bool()` accepting both JSON strings and numbers across all commands.
+   - Root cause of **FW-06**: `space_item_t.label[25]` only held 8 Chinese UTF-8 characters before truncating prior to LVGL. Upgraded to `SPC2` (`label[64]`, `title[56]`, optional stable `id[17]` for **FW-04**) with automatic one-time `SPC1 -> SPC2` NVS migration (zero user data loss!).
+3. **FW-05 / FW-14 (Unified Companion Home + Persistent TuanTuan Mood + Circular Marquee Chat)**:
+   - Redesigned Page 0: Right `140×140` 256-color TuanTuan persistently reflects active Space `mood` / `horizon.chat` state (`聆聽中`/`工作中`/`創作中`/`慶祝中`); Left shows compact `YYYY/MM/DD 32C 43%` + big clock + live Muse card; Full-width `308 px` bottom bar runs smooth LVGL `LV_LABEL_LONG_MODE_SCROLL_CIRCULAR` marquee for Muse replies!
+4. **FW-09 / FW-10 (Real Graphic Progress Bars & Sparkline Polyline)**:
+   - Added real LVGL `lv_bar` progress bars per row in `bars` mode and real LVGL `lv_line` glowing sparkline polyline in `spark` mode + `spark[]` array readback in `horizon.space.get`.
+5. **FW-11 (Autonomous Live TradingView Financial Page — Page 02)**:
+   - Added background `mkt225()` HTTPS POST to `scanner.tradingview.com/global/scan` (269 B JSON) every 10 min + on-demand Top-Right refresh, displaying 4 live symbols (`TWSE:2330`, `TVC:GOLD`, `FX_IDC:USDTWD`, `BITSTAMP:BTCUSD`) with honest `TV HH:MM` timestamp & stale warning + `horizon.market.set` command to swap tickers via Muse!
+6. **FW-12 / FW-13 (Full 4-bpp Vietnamese Tone Marks + 20px Large Translate View — Page 01)**:
+   - Compiled `muse_font_vi_14.c` & `muse_font_vi_20.c` (134 Vietnamese accented letters, 4-bpp smooth Montserrat) into `hv2_caption_font()` and `hv2_translate_big_font()` (20px large translated target text on top, smaller pronunciation/source below; zero missing tone boxes, zero `↔` boxes!).
+7. **Muse Cloud VM Discovery (`html2rle.py`)**:
+   - Embedded direct GitHub raw download command (`https://raw.githubusercontent.com/jcbluenose131/muse-horizon-s3/main/tools/muse_vm/html2rle.py`) into both `firmware/src/guide_s3.md` and `docs/MUSE_APP_DEV_SPEC.md`.
+8. **Measured Live Hardware Verification (`COM4`, 2026-12-27, 0 Panics)**:
+   - Live (`build-muse-tds3-pdm`, `0x20000` only): `3,084,288 B` (**26% free**), SHA-256 `372f9685ff3faed05657bfdaf1a51f42898f2eec517ee388b2efa5d4cb533292`.
+   - PDM Mic Candidate (`build-225-pdm`): `3,084,288 B` (**26% free**), SHA-256 `b800bcd0141a54975cb9cb363a6386925a8246159a8141916618bc7593dab681`.
+   - Live `COM4` report: `0 Panics`, `TuanTuan 4-Strip PASS (MOOD=2)`, `Muse Cloud WS PASS`, `SNTP synced=1`, `3-City Weather wx=3`, `TradingView Market PASS`, **`FW-08/09/10 3-Slot PASS (slot 0+1+2 & spark[] verified + v1->v2 NVS migrated)`**, `All Pages 11/11 rendered`.
