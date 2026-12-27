@@ -297,3 +297,52 @@ bool ttan_decode_current_split(ttan_player_t *p, uint8_t *top_pixels, uint8_t *b
     }
     return di == TTAN_PIXELS;
 }
+
+bool ttan_decode_current_strips(ttan_player_t *p, uint8_t *strips[TTAN_STRIP_COUNT], bool *palette_changed)
+{
+    if (palette_changed) *palette_changed = false;
+    if (!p || !p->valid || !strips) return false;
+    for (unsigned s = 0; s < TTAN_STRIP_COUNT; s++) {
+        if (!strips[s]) return false;
+    }
+
+    unsigned a = (unsigned)p->state;
+    uint16_t fc = p->hdr.anim_frames[a];
+    if (p->cur_frame >= fc) p->cur_frame = 0;
+
+    uint32_t aoff = p->hdr.anim_offset[a];
+    if (p->loaded_palette_anim != (int)a) {
+        if (!p->read_fn(aoff, p->pal_rgb24, TTAN_PAL_BYTES, p->ctx)) return false;
+        p->loaded_palette_anim = (int)a;
+        if (palette_changed) *palette_changed = true;
+    }
+
+    uint32_t foff = 0, flen = 0;
+    uint32_t off_pos = aoff + TTAN_PAL_BYTES + 4u * p->cur_frame;
+    uint32_t len_pos = aoff + TTAN_PAL_BYTES + 4u * fc + 4u * p->cur_frame;
+    if (!p->read_fn(off_pos, &foff, 4, p->ctx) || !p->read_fn(len_pos, &flen, 4, p->ctx)) return false;
+    if (flen == 0 || foff < sizeof(ttan_header_t) || foff + flen > p->hdr.total_size) return false;
+
+    rle_stream_t st = { .read_fn = p->read_fn, .ctx = p->ctx, .base_off = foff, .total_len = flen };
+    size_t di = 0;
+    while (st.consumed < st.total_len || st.pos < st.fill) {
+        uint8_t cmd = 0;
+        if (!stream_byte(&st, &cmd)) return false;
+        size_t cnt = (size_t)(cmd & 0x7Fu) + 1u;
+        if (di + cnt > TTAN_PIXELS) return false;
+        if (cmd & 0x80u) {
+            uint8_t val = 0;
+            if (!stream_byte(&st, &val)) return false;
+            for (size_t k = 0; k < cnt; k++, di++) {
+                strips[di / TTAN_STRIP_PIXELS][di % TTAN_STRIP_PIXELS] = val;
+            }
+        } else {
+            for (size_t k = 0; k < cnt; k++, di++) {
+                uint8_t b = 0;
+                if (!stream_byte(&st, &b)) return false;
+                strips[di / TTAN_STRIP_PIXELS][di % TTAN_STRIP_PIXELS] = b;
+            }
+        }
+    }
+    return di == TTAN_PIXELS;
+}

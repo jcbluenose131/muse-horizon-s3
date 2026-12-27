@@ -124,3 +124,26 @@ Caught during Eric's 6-photo live UI review & external wall-charger test:
 3. **Root Cause #3 (Always-On Screen & Wall-Charger `WIFI_NAP_MS` Kill)**: `muse_input.c` checks `muse_console_host()` (USB data host) — on a pure wall charger with no PC host, it assumed battery mode, entered `s_cpu_low`, and turned Wi-Fi OFF via `WIFI_NAP_MS`. Furthermore, 20 dBm TX bursts on thin wall-charger cables can droop the 3.3V LDO.
    - **Fix**: Patched `muse_input.c:sleep_refused()` -> `return true;` (true 24/7 always-on screen + Wi-Fi never naps on wall chargers) and capped Wi-Fi TX power at `17 dBm` (`esp_wifi_set_max_tx_power(68)`) in `wifi_mgr.c`.
 4. **Meta Muse App Development & Interaction Contract**: Authored full ready-to-paste contract in `docs/MUSE_APP_DEV_SPEC.md` and embedded compact version in `firmware/src/guide_s3.md` (`device.guide`), covering all 8 Home Link commands, 320×170 display rules, 2-button grammar, and `html2rle.py` bidirectional HTML apps (shared baseline for flagship ESP32-P4 `#226`).
+
+---
+
+## v2.4 Zero-Fragmentation 5-Strip I4 / 4-Strip TTAN + Instant SNTP/HTTPS-Date Sync + Live 11/11 Automated Hardware Self-Test (2026-12-27)
+
+Caught immediately during Eric's v2.3 desk check (only 6 screens visible + stuck on `等待網路校時`):
+1. **Root Cause #1 (Pages 3..8 Dropped Silently to `"Muse / 已連線"` — Only 6 Screens Visible)**:
+   - Even after splitting the I4 canvas into 2× `13.3 KiB` strips, post-TLS internal heap (`65 KiB` free, largest single block `15 KiB`) only had **one** contiguous `15 KiB` block; allocating the second `13.3 KiB` strip failed (`NULL`) and returned `false` on Pages 3..8!
+   - **Fix (Universal `<= 5.8 KiB` Strip Budget)**: Split Horizon I4 (`320×170`) into **5 horizontal strips (`320×34` = `5,504 B` / `5.37 KiB` each)** via `desk.h` `fb_s[5]` + `crle_apply_packet_strips()`, and split TuanTuan I8 (`140×140`) into **4 horizontal strips (`140×35` = `5,924 B` / `5.78 KiB` each)** via `ttan_decode_current_strips()`. Every visual allocation in the entire firmware is now `<= 5.8 KiB`, eliminating fragmentation failures 100%.
+2. **Root Cause #2 (`等待網路校時` Deadlock)**:
+   - In linked mode (`live.inc`), nothing called `esp_netif_sntp_init()`, AND `wx225()` was gated on `time(NULL) > 1700000000` — creating a Catch-22 where neither NTP nor Open-Meteo weather ever ran!
+   - **Fix**: Start `esp_netif_sntp_init("time.google.com")` immediately once Wi-Fi connects (`ensure_sntp_started()`), AND remove the clock gate on `wx225()` while parsing the HTTPS `Date:` header (`settimeofday()` fallback if UDP 123 is ever blocked) + fast 12s retry if `count == 0`.
+3. **Automated 11-Page Hardware Self-Test (`>hv2.page=0..10`, `>hv2.status`, `>chat.demo`, `>tr.demo`)**:
+   - Added serial console inspection commands + automated `flash_and_verify_11pages.py` harness so every build is machine-verified across **all 11/11 pages + SNTP clock + 3-city weather + CJK demos + round-trip heap returns** BEFORE user handoff.
+4. **Measured Live Hardware Verification (`COM4`, 2026-12-27, 0 Panics)**:
+   - Live image (`0x20000` only, NVS untouched): `3,018,752 B` (28% free), SHA-256 `2d8beaa3211b18aff7158db332c4a6aec7fa2ff539d1554e40d7a7a58efa9b8d`.
+   - PDM candidate (`build-225-pdm`, NOT flashed): `3,018,752 B` (28% free), SHA-256 `7c21c8227e28cd6856e9f54d6b93511869f02f08e70b893bdbe6748da6d0b878`.
+   - Boot telemetry: `HORIZON SNTP 1` in **`1.0s`** (`synced=1`), `HORIZON WEATHER 3 T=32,12,7` (Ho Chi Minh / Taipei / Tokyo), `link.register acked` (`5,016 B`), `OTA image validated`.
+   - Live 11/11 Page Walkthrough (`0 -> 1..10 -> 0 -> 3 -> 7 -> 0 -> chat.demo -> tr.demo -> clear_demo -> 0`):
+     - **11/11 pages rendered (`missing=[]`)**, `clock=1`, `wx=3`, `0` panics, `0` alloc failures!
+     - `Page 00 (TT 4-strip)`: `free=40,396 B`, `largest=19,456 B`
+     - `Pages 01/02/09/10 (Full-CJK LVGL)`: `free=65,868–66,016 B`, `largest=31,744 B`
+     - `Pages 03..08 (5-strip I4)`: `free=38,460–38,584 B`, `largest=14,848 B` (`01/11`..`11/11` page counters aligned!)

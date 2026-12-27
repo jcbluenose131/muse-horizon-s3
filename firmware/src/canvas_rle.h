@@ -20,6 +20,9 @@ extern "C" {
 #define CRLE_STRIDE      (CRLE_W / 2u)            /* 160 bytes/row (2 pixels per byte, high nibble = even x) */
 #define CRLE_FRAME_BYTES (CRLE_STRIDE * CRLE_H)   /* 27,200 bytes */
 #define CRLE_NUM_BANDS   4u
+#define CRLE_STRIP_COUNT 5u
+#define CRLE_STRIP_ROWS  34u                      /* 34 * 5 = 170 rows exact */
+#define CRLE_STRIP_BYTES (CRLE_STRIDE * CRLE_STRIP_ROWS) /* 5,440 bytes per strip (5.37 KiB w/ palette) */
 
 typedef struct {
     bool active;
@@ -67,6 +70,21 @@ bool crle_apply_packet_split(
     canvas_rle_meta_t *meta,
     uint8_t *fb_top,
     uint8_t *fb_bot,
+    const char *id,
+    const char *title,
+    const char *pal_hex,
+    int band,
+    const char *rle_b64,
+    const char *top_act,
+    const char *bot_act,
+    int64_t now_ms,
+    int ttl_s
+);
+
+/* Zero-fragmentation 5-strip variant (5 x 5,440 B = 320x34 I4 each; always fits fragmented heap!). */
+bool crle_apply_packet_strips(
+    canvas_rle_meta_t *meta,
+    uint8_t *strips[CRLE_STRIP_COUNT],
     const char *id,
     const char *title,
     const char *pal_hex,

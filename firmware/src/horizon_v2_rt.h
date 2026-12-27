@@ -40,6 +40,7 @@ unsigned hv2_enroll_keys(unsigned ev, bool allow);
 void hv2_enroll_finish(void);
 
 /* Check whether an active completed or incoming horizon.canvas_rle frame wants the I4 canvas. */
+void hv2_bind_i4_strips(uint8_t *strips[CRLE_STRIP_COUNT]);
 bool hv2_crle_wants_screen(void);
 bool hv2_crle_wants_i4_bind(void);
 int  hv2_take_jump_page(void); /* -1 none, else target v2_page (1=Chat, 2=Translate, 9=Space) */

@@ -343,3 +343,70 @@ bool crle_apply_packet_split(
     meta->expiry_ms = ttl_s > 0 ? (now_ms + (int64_t)ttl_s * 1000LL) : 0;
     return true;
 }
+
+bool crle_apply_packet_strips(
+    canvas_rle_meta_t *meta,
+    uint8_t *strips[CRLE_STRIP_COUNT],
+    const char *id,
+    const char *title,
+    const char *pal_hex,
+    int band,
+    const char *rle_b64,
+    const char *top_act,
+    const char *bot_act,
+    int64_t now_ms,
+    int ttl_s)
+{
+    if (!meta || !strips || !id || !*id || !rle_b64 || !*rle_b64) return false;
+    for (unsigned s = 0; s < CRLE_STRIP_COUNT; s++) {
+        if (!strips[s]) return false;
+    }
+    size_t off = 0, expected = 0;
+    if (!crle_band_range(band, &off, &expected)) return false;
+    uint32_t parsed_pal[16];
+    bool has_pal = (pal_hex && *pal_hex);
+    if (has_pal && !crle_parse_palette_hex(pal_hex, parsed_pal)) return false;
+
+    size_t b64_len = strlen(rle_b64);
+    if (b64_len == 0 || (b64_len % 4) != 0) return false;
+    b64_stream_t st = { .b64 = rle_b64, .len = b64_len };
+    size_t di = 0;
+    uint8_t cmd = 0;
+    while (b64_next_byte(&st, &cmd)) {
+        size_t cnt = (size_t)(cmd & 0x7Fu) + 1u;
+        if (di + cnt > expected) return false;
+        if (cmd & 0x80u) {
+            uint8_t val = 0;
+            if (!b64_next_byte(&st, &val)) return false;
+            for (size_t k = 0; k < cnt; k++, di++) {
+                size_t p = off + di;
+                strips[p / CRLE_STRIP_BYTES][p % CRLE_STRIP_BYTES] = val;
+            }
+        } else {
+            for (size_t k = 0; k < cnt; k++, di++) {
+                uint8_t b = 0;
+                if (!b64_next_byte(&st, &b)) return false;
+                size_t p = off + di;
+                strips[p / CRLE_STRIP_BYTES][p % CRLE_STRIP_BYTES] = b;
+            }
+        }
+    }
+    if (st.err || di != expected) return false;
+
+    bool new_frame = !meta->active || strcmp(meta->id, id) != 0 || band == -1;
+    if (new_frame) {
+        meta->band_mask = 0;
+        copy_str(meta->id, sizeof(meta->id), id);
+    }
+    if (has_pal) memcpy(meta->palette, parsed_pal, sizeof(parsed_pal));
+    if (title && *title) copy_str(meta->title, sizeof(meta->title), title);
+    if (top_act) copy_str(meta->top_act, sizeof(meta->top_act), top_act);
+    if (bot_act) copy_str(meta->bot_act, sizeof(meta->bot_act), bot_act);
+    if (band == -1) meta->band_mask = 0x0Fu;
+    else meta->band_mask |= (uint8_t)(1u << band);
+    meta->active = true;
+    meta->complete = (meta->band_mask == 0x0Fu);
+    meta->received_ms = now_ms;
+    meta->expiry_ms = ttl_s > 0 ? (now_ms + (int64_t)ttl_s * 1000LL) : 0;
+    return true;
+}

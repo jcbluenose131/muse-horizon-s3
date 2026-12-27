@@ -229,48 +229,63 @@ def main() -> int:
         '        }',
     )
 
-    # 7b. Patch main/desk.h for zero-fragmentation split I4 strips (13.3 KiB x 2)
+    # 7b. Patch main/desk.h for 5-strip 320x34 I4 canvases (5 x 5.37 KiB, 100% fragmentation-proof!)
+    #     and accurate 11-page indicator (01 / 11 .. 11 / 11).
     desk_h = main_dir / "desk.h"
-    patch_once(desk_h, "fb_bot", "static uint8_t *fb;", "static uint8_t *fb, *fb_bot;")
-    patch_once(
-        desk_h,
-        "y<85||!fb_bot",
-        "uint8_t *v=&fb[160*y+x/2];int a=colorindex(c);",
-        "uint8_t *v=(y<85||!fb_bot)?&fb[160*y+x/2]:&fb_bot[160*(y-85)+x/2];int a=colorindex(c);",
-    )
-    patch_once(
-        desk_h,
-        "fb_bot?13600:27200",
-        "memset(fb,0,27200);",
-        "if(fb){memset(fb,0,fb_bot?13600:27200);}\n if(fb_bot){memset(fb_bot,0,13600);}",
-    )
+    ds = desk_h.read_text(encoding="utf-8")
+    if "fb_s[5]" not in ds:
+        # Handle either fresh desk.h or previously 2-strip patched desk.h cleanly (keep fb for unlinked runner.c!)
+        ds = ds.replace("static uint8_t *fb, *fb_bot;", "static uint8_t *fb, *fb_s[5]; static int hv2_disp_page;")
+        ds = ds.replace("static uint8_t *fb;", "static uint8_t *fb, *fb_s[5]; static int hv2_disp_page;")
+        ds = ds.replace(
+            "uint8_t *v=(y<85||!fb_bot)?&fb[160*y+x/2]:&fb_bot[160*(y-85)+x/2];int a=colorindex(c);",
+            "uint8_t *st=fb_s[0]?fb_s[y/34]:NULL;uint8_t *v=st?&st[160*(y%34)+x/2]:(fb?&fb[160*y+x/2]:NULL);if(!v)return;int a=colorindex(c);",
+        )
+        ds = ds.replace(
+            "uint8_t *v=&fb[160*y+x/2];int a=colorindex(c);",
+            "uint8_t *st=fb_s[0]?fb_s[y/34]:NULL;uint8_t *v=st?&st[160*(y%34)+x/2]:(fb?&fb[160*y+x/2]:NULL);if(!v)return;int a=colorindex(c);",
+        )
+        ds = ds.replace(
+            "if(fb){memset(fb,0,fb_bot?13600:27200);}\n if(fb_bot){memset(fb_bot,0,13600);}",
+            "if(fb_s[0]){for(int si=0;si<5;si++){if(fb_s[si])memset(fb_s[si],0,5440);}}else if(fb){memset(fb,0,27200);}",
+        )
+        ds = ds.replace(
+            "memset(fb,0,27200);",
+            "if(fb_s[0]){for(int si=0;si<5;si++){if(fb_s[si])memset(fb_s[si],0,5440);}}else if(fb){memset(fb,0,27200);}",
+        )
+        ds = ds.replace(
+            'snprintf(s,64,"%02d / 12",page+1);',
+            'snprintf(s,64,"%02d / 11",hv2_disp_page>0?hv2_disp_page:(page+1));',
+        )
+        desk_h.write_text(ds, encoding="utf-8")
+        print("  [OK]   Patched desk.h (5-strip 320x34 I4 + 11-page counter)")
+    else:
+        print("  [SKIP] desk.h already has 5-strip fb_s[5]")
 
-    # 8. Write clean unified main/live.inc (fixing duplicate wx225 bug + adding TuanTuan Page 0,
-    #    HTML RLE overlay, Space Page 12, Bridge Page 13, and Voice RAM yield!)
-    clean_live = r'''/* Horizon v2 Linked Mode: Mutually Exclusive Visual Memory Slot (0-PSRAM Safe)
- *   - Page 0 (Default): 140x140 256-color I8 TuanTuan (20.6 KiB) + LVGL Big Clock
- *   - Pages 1..13 & HTML RLE: 320x170 16-color I4 Canvas (27.2 KiB), NEVER coexisting with I8!
- *   - Weather/Bridge/Voice Yield: Both slots freed (~73 KiB free internal RAM).
+    # 8. Write clean unified main/live.inc (5-strip I4 + 4-strip TuanTuan + immediate SNTP + HTTPS Date fallback!)
+    clean_live = r'''/* Horizon v2.4 Linked Mode: Ultra-Fragmentation-Proof Strip Engine (0-PSRAM Safe)
+ *   - Page 0 (Default): 4 x 140x35 256-color I8 TuanTuan (5.78 KiB per strip) + LVGL Big Clock
+ *   - Pages 1, 2, 9, 10: Native Full-CJK LVGL (0 extra fb RAM, 3500+ Traditional Chinese glyphs)
+ *   - Pages 3..8 & HTML RLE: 5 x 320x34 16-color I4 Strips (5.37 KiB per strip, 100% alloc-safe!)
+ *   - Immediate SNTP (time.google.com) + HTTPS Date: header fallback in wx225() (0 time-sync deadlock!)
  */
 #include "lvgl.h"
 #include "config_store.h"
 #include "flags.inc"
 #include "horizon_v2_rt.h"
 
-extern void hv2_bind_i4_fb(uint8_t *fb_top, uint8_t *fb_bot);
 extern void muse_state_set_asleep(bool asleep);
 extern void muse_state_poke(void);
 extern bool muse_menu_is_open(void);
 
 /* Export thin I4 drawing helpers for horizon_v2_rt.c */
 void hv2_i4_clear(void) {
-    if (fb) memset(fb, 0, fb_bot ? 13600 : 27200);
-    if (fb_bot) memset(fb_bot, 0, 13600);
+    for (int i = 0; i < 5; i++) if (fb_s[i]) memset(fb_s[i], 0, 5440);
 }
-void hv2_i4_box(int x, int y, int w, int h, int color) { if (fb) box(x, y, w, h, color); }
-void hv2_i4_label(int x, int y, int sz, int color, const char *s) { if (fb) label(x, y, sz, color, s); }
+void hv2_i4_box(int x, int y, int w, int h, int color) { if (fb_s[0]) box(x, y, w, h, color); }
+void hv2_i4_label(int x, int y, int sz, int color, const char *s) { if (fb_s[0]) label(x, y, sz, color, s); }
 void hv2_i4_line(int x0, int y0, int x1, int y1, int color) {
-    if (!fb) return;
+    if (!fb_s[0]) return;
     int dx = abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
     int dy = -abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
     int err = dx + dy;
@@ -285,28 +300,45 @@ void hv2_i4_line(int x0, int y0, int x1, int y1, int color) {
 
 static atomic_bool live_cover;
 static atomic_int live_cmd;
-static lv_obj_t *live_panel;
-static lv_obj_t *live_panel_bot;
-static uint8_t *indexed;
-static uint8_t *indexed_bot;
+static lv_obj_t *live_strips[5];
+static uint8_t *indexed_s[5];
 static atomic_bool meteo_active;
-static int64_t refresh225 = 10000;
+static bool s_sntp_started_v2;
+static int64_t refresh225 = 5500;
 static int64_t return_time;
 static int64_t live_paint;
-/* Clean 11-page purposeful desk cycle (0 junk pages; Stopwatch + Chat + Translate + Space + Bridge!):
- *   0=TuanTuan Home, 1=Muse Chat(CJK), 2=Translate(CJK), 3=Sunrise, 4=Weather,
- *   5=Flip Clock, 6=Pomodoro Focus, 7=Stopwatch, 8=Meeting(4-city), 9=Muse Space(CJK), 10=Bridge(CJK)
+static int s_last_logged_page = -1;
+/* Clean 11-page purposeful desk cycle (shared contract with Flagship P4 #226):
+ *   0=TuanTuan Home(01/11), 1=Muse Chat(02/11), 2=Translate(03/11), 3=Sunrise(04/11),
+ *   4=Weather(05/11), 5=Flip Clock(06/11), 6=Pomodoro(07/11), 7=Stopwatch(08/11),
+ *   8=Meeting(09/11), 9=Muse Space(10/11), 10=Bridge(11/11)
  */
 static int v2_page = 0;
 static const int k_desk_map[11] = { -1, -1, -1, 0, 1, 6, 3, 4, 7, -1, -1 };
 #define V2_TOTAL_PAGES 11
+
+static void ensure_sntp_started(void) {
+    if (s_sntp_started_v2 || time(NULL) > 1700000000) return;
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return;
+    if (!esp_sntp_enabled()) {
+        esp_sntp_config_t cf = ESP_NETIF_SNTP_DEFAULT_CONFIG("time.google.com");
+        cf.sync_cb = horizon_time_synced;
+        if (esp_netif_sntp_init(&cf) == ESP_OK) {
+            s_sntp_started_v2 = true;
+            ESP_LOGI(TAG, "HORIZON SNTP STARTED");
+        }
+    } else {
+        s_sntp_started_v2 = true;
+    }
+}
 
 static void wx225(void *arg) {
     int count = 0;
     response = malloc(3072);
     if (response) {
         char url[256] = "https://api.open-meteo.com/v1/forecast?latitude=10.82,25.03,35.68&longitude=106.63,121.57,139.69&current=temperature_2m,relative_humidity_2m,weather_code";
-        used = 0; response[0] = 0;
+        used = 0; response[0] = 0; server_time = 0;
         esp_http_client_config_t cfg = {
             .url = url, .crt_bundle_attach = esp_crt_bundle_attach,
             .event_handler = collect, .timeout_ms = 6000,
@@ -318,6 +350,12 @@ static void wx225(void *arg) {
             int code = esp_http_client_get_status_code(c);
             ESP_LOGI(TAG, "HORIZON HTTP %d ERR %d", code, (int)err);
             esp_http_client_cleanup(c);
+            if (server_time > 1700000000 && time(NULL) < 1700000000) {
+                struct timeval tv = { .tv_sec = server_time };
+                if (settimeofday(&tv, NULL) == 0) {
+                    ESP_LOGI(TAG, "HORIZON HTTPS_TIME %lld", (long long)server_time);
+                }
+            }
             if (err == ESP_OK && code == 200 && used && response[used - 1] == ']') {
                 char *a = response;
                 for (int i = 0; i < 3; i++) {
@@ -334,30 +372,46 @@ static void wx225(void *arg) {
         }
         free(response); response = NULL;
     }
-    ESP_LOGI(TAG, "HORIZON WEATHER %d", count);
+    ESP_LOGI(TAG, "HORIZON WEATHER %d T=%d,%d,%d", count, report[0].temp, report[1].temp, report[2].temp);
+    if (count == 0) {
+        refresh225 = esp_timer_get_time() / 1000 + 12000; /* fast 12s retry if first fetch missed */
+    }
     atomic_store(&meteo_active, false);
     vTaskDelete(NULL);
 }
 
 static void free_i4_panel(void) {
-    hv2_bind_i4_fb(NULL, NULL);
-    if (live_panel) { lv_obj_delete(live_panel); live_panel = NULL; }
-    if (live_panel_bot) { lv_obj_delete(live_panel_bot); live_panel_bot = NULL; }
-    if (indexed) { free(indexed); indexed = fb = NULL; }
-    if (indexed_bot) { free(indexed_bot); indexed_bot = fb_bot = NULL; }
+    hv2_bind_i4_strips(NULL);
+    for (int i = 0; i < 5; i++) {
+        if (live_strips[i]) { lv_obj_delete(live_strips[i]); live_strips[i] = NULL; }
+        if (indexed_s[i]) { free(indexed_s[i]); indexed_s[i] = NULL; }
+        fb_s[i] = NULL;
+    }
 }
 
 static void set_i4_default_palette(void) {
-    if (!live_panel || !live_panel_bot) return;
+    if (!live_strips[0]) return;
     for (int i = 0; i < 16; i++) {
         lv_color32_t c = { .red = pal[i] >> 16, .green = pal[i] >> 8, .blue = pal[i], .alpha = 255 };
-        lv_canvas_set_palette(live_panel, i, c);
-        lv_canvas_set_palette(live_panel_bot, i, c);
+        for (int s = 0; s < 5; s++) {
+            if (live_strips[s]) lv_canvas_set_palette(live_strips[s], i, c);
+        }
     }
+}
+
+static void log_page_ok(int pg, const char *kind, bool forced) {
+    if (!forced && pg == s_last_logged_page) return;
+    s_last_logged_page = pg;
+    int wxc = (report[0].at > 0) + (report[1].at > 0) + (report[2].at > 0);
+    ESP_LOGI(TAG, "HV2_PAGE_OK page=%d kind=%s clock=%d wx=%d free=%u largest=%u",
+             pg, kind, (int)(time(NULL) > 1700000000), wxc,
+             (unsigned)esp_get_free_heap_size(),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 }
 
 bool h225_panel(bool idle, bool available) {
     hv2_init_once();
+    ensure_sntp_started();
     int64_t ms = esp_timer_get_time() / 1000;
     int cmd = atomic_exchange(&live_cmd, 0);
     load225();
@@ -382,12 +436,12 @@ bool h225_panel(bool idle, bool available) {
             v2_page = 0;
             hv2_tt_event(TT_STATE_WAKE, 2000, TT_STATE_IDLE);
         } else if (cmd == 1) {
-            /* Bottom short press -> Next page */
+            /* Bottom short press -> Next page (0..10) */
             v2_page = (v2_page + 1) % V2_TOTAL_PAGES;
             if (v2_page == 0 && !hv2_has_tuantuan()) v2_page = 1;
         } else if (v2_page == 0) {
             if (cmd == 2) { place = (place + 1) % 3; hv2_tt_event(TT_STATE_WAKE, 1500, TT_STATE_IDLE); }
-            else if (cmd == 3) { v2_page = 9; } /* Top long on Home -> jump to Muse Space! */
+            else if (cmd == 3) { v2_page = 9; } /* Top long on Home -> jump to Muse Space */
         } else if (v2_page == 1) {
             hv2_chat_key(cmd);
         } else if (v2_page == 2) {
@@ -405,8 +459,7 @@ bool h225_panel(bool idle, bool available) {
     if (!available || !idle || ms < return_time || hv2_needs_ram_yield()) {
         hv2_tt_home_hide();
         hv2_lv_page_hide();
-        if (live_panel) lv_obj_add_flag(live_panel, LV_OBJ_FLAG_HIDDEN);
-        if (live_panel_bot) lv_obj_add_flag(live_panel_bot, LV_OBJ_FLAG_HIDDEN);
+        for (int i = 0; i < 5; i++) if (live_strips[i]) lv_obj_add_flag(live_strips[i], LV_OBJ_FLAG_HIDDEN);
         if (hv2_needs_ram_yield()) free_i4_panel();
         atomic_store(&live_cover, false);
         return false;
@@ -414,24 +467,36 @@ bool h225_panel(bool idle, bool available) {
 
     if (atomic_load(&meteo_active)) return false;
 
-    /* Periodic Open-Meteo 3-city refresh (borrows visual RAM cleanly) */
-    if (ms >= refresh225 && (v2_page == 0 || v2_page == 3 || v2_page == 4) && !warning && due_first(time(NULL)) < 0 && time(NULL) > 1700000000 && !cmd) {
-        refresh225 = ms + 1200000;
-        atomic_store(&live_cover, false);
-        hv2_tt_home_hide();
-        hv2_lv_page_hide();
-        free_i4_panel();
-        if (esp_get_free_heap_size() > 63000) {
-            atomic_store(&meteo_active, true);
-            if (xTaskCreate(wx225, "meteo", 8192, NULL, 2, NULL) != pdPASS) atomic_store(&meteo_active, false);
+    /* Periodic Open-Meteo 3-city + HTTPS Date time fallback refresh (NO clock deadlock!) */
+    if (ms >= refresh225 && !warning && due_first(time(NULL)) < 0 && !cmd) {
+        wifi_ap_record_t ap;
+        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+            refresh225 = ms + 1200000;
+            atomic_store(&live_cover, false);
+            hv2_tt_home_hide();
+            hv2_lv_page_hide();
+            free_i4_panel();
+            if (esp_get_free_heap_size() > 54000) {
+                atomic_store(&meteo_active, true);
+                if (xTaskCreate(wx225, "meteo", 8192, NULL, 2, NULL) != pdPASS) {
+                    atomic_store(&meteo_active, false);
+                    refresh225 = ms + 10000;
+                }
+            } else {
+                refresh225 = ms + 10000;
+            }
+            return false;
+        } else {
+            refresh225 = ms + 3000;
         }
-        return false;
     }
 
-    /* Route A: Default Page 0 -> TuanTuan 256-color Home */
-    { int jp = hv2_take_jump_page(); if (jp >= 0 && jp < V2_TOTAL_PAGES) v2_page = jp; }
+    bool jumped = false;
+    { int jp = hv2_take_jump_page(); if (jp >= 0 && jp < V2_TOTAL_PAGES) { v2_page = jp; jumped = true; } }
     bool want_crle = hv2_crle_wants_screen();
     bool need_i4 = hv2_crle_wants_i4_bind();
+
+    /* Route A: Default Page 0 -> TuanTuan 256-color Home (4 x 5.78 KiB I8 strips) */
     if (v2_page == 0 && hv2_has_tuantuan() && !need_i4) {
         hv2_lv_page_hide();
         free_i4_panel();
@@ -443,53 +508,56 @@ bool h225_panel(bool idle, bool available) {
         int64_t left = remain - (started < 0 ? 0 : ms - started);
         if (left <= 0 && started >= 0) { warning = 1; left = remain = 0; started = -1; hv2_notify_muse_done(); }
         if (hv2_tt_home_tick(ms, cur, place, w.temp, w.humid, fresh, city[place], started >= 0, left, shown >= 0)) {
+            log_page_ok(0, "TT", jumped || cmd != 0);
             atomic_store(&live_cover, true);
             return true;
         }
     }
 
-    /* Route B: Pages 1(Chat), 2(Translate), 9(Space), 10(Bridge) -> Full-CJK LVGL (0 missing glyphs, +27 KiB free RAM!) */
+    /* Route B: Pages 1(Chat), 2(Translate), 9(Space), 10(Bridge) -> Full-CJK LVGL (0 extra fb RAM) */
     if ((v2_page == 1 || v2_page == 2 || v2_page == 9 || v2_page == 10) && !need_i4) {
         hv2_tt_home_hide();
         free_i4_panel();
-        bool ok = (v2_page == 1) ? hv2_lv_chat_tick(ms, cmd != 0)
-                : (v2_page == 2) ? hv2_lv_translate_tick(ms, cmd != 0)
-                : (v2_page == 9) ? hv2_lv_space_tick(ms, time(NULL), cmd != 0)
-                                 : hv2_lv_bridge_tick(ms, cmd != 0);
+        bool force_lv = jumped || cmd != 0;
+        bool ok = (v2_page == 1) ? hv2_lv_chat_tick(ms, force_lv)
+                : (v2_page == 2) ? hv2_lv_translate_tick(ms, force_lv)
+                : (v2_page == 9) ? hv2_lv_space_tick(ms, time(NULL), force_lv)
+                                 : hv2_lv_bridge_tick(ms, force_lv);
         if (ok) {
+            log_page_ok(v2_page, "LVGL", force_lv);
             atomic_store(&live_cover, true);
             return true;
         }
     }
 
-    /* Route C: Pages 3..8 or active HTML RLE -> Split 320x85 I4 Canvases (2 x 13.3 KiB, 0-fragmentation!) */
+    /* Route C: Pages 3..8 or active HTML RLE -> 5 x 320x34 I4 Strips (5.37 KiB each, 0-fragmentation!) */
     hv2_tt_home_hide();
     hv2_lv_page_hide();
-    if (!live_panel) {
-        size_t ssz = 64 + 13600; /* 13,664 B per 320x85 strip */
-        if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < ssz + 256 ||
-            esp_get_free_heap_size() < 42000) {
+    if (!live_strips[0]) {
+        size_t ssz = 64 + 5440; /* 5,504 B per 320x34 strip */
+        if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < ssz + 128 ||
+            esp_get_free_heap_size() < 34000) {
+            ESP_LOGW(TAG, "I4 STRIP WAIT FREE=%u LARGEST=%u",
+                     (unsigned)esp_get_free_heap_size(),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
             return false;
         }
-        indexed = heap_caps_calloc(1, ssz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        indexed_bot = heap_caps_calloc(1, ssz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        if (!indexed || !indexed_bot) { free_i4_panel(); return false; }
-        live_panel = lv_canvas_create(lv_layer_top());
-        live_panel_bot = lv_canvas_create(lv_layer_top());
-        if (!live_panel || !live_panel_bot) { free_i4_panel(); return false; }
-        fb = indexed + 64;
-        fb_bot = indexed_bot + 64;
-        hv2_bind_i4_fb(fb, fb_bot);
-        lv_canvas_set_buffer(live_panel, indexed, 320, 85, LV_COLOR_FORMAT_I4);
-        lv_obj_set_pos(live_panel, 0, 0);
-        lv_obj_remove_flag(live_panel, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_move_foreground(live_panel);
-        lv_canvas_set_buffer(live_panel_bot, indexed_bot, 320, 85, LV_COLOR_FORMAT_I4);
-        lv_obj_set_pos(live_panel_bot, 0, 85);
-        lv_obj_remove_flag(live_panel_bot, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_move_foreground(live_panel_bot);
+        bool ok = true;
+        for (int i = 0; i < 5; i++) {
+            indexed_s[i] = heap_caps_calloc(1, ssz, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            if (!indexed_s[i]) { ok = false; break; }
+            live_strips[i] = lv_canvas_create(lv_layer_top());
+            if (!live_strips[i]) { ok = false; break; }
+            fb_s[i] = indexed_s[i] + 64;
+            lv_canvas_set_buffer(live_strips[i], indexed_s[i], 320, 34, LV_COLOR_FORMAT_I4);
+            lv_obj_set_pos(live_strips[i], 0, i * 34);
+            lv_obj_remove_flag(live_strips[i], LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_move_foreground(live_strips[i]);
+        }
+        if (!ok) { free_i4_panel(); return false; }
+        hv2_bind_i4_strips(fb_s);
         set_i4_default_palette();
-        ESP_LOGI(TAG, "HORIZON SPLIT CANVAS 1 FREE=%u LARGEST=%u",
+        ESP_LOGI(TAG, "HORIZON 5-STRIP CANVAS OK FREE=%u LARGEST=%u",
                  (unsigned)esp_get_free_heap_size(),
                  (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     }
@@ -503,27 +571,26 @@ bool h225_panel(bool idle, bool available) {
 
     if (want_crle) {
         uint32_t cpal[16];
-        if (hv2_crle_render_into(fb, cpal)) {
+        if (hv2_crle_render_into(fb_s[0], cpal)) {
             for (int i = 0; i < 16; i++) {
                 lv_color32_t c = { .red = cpal[i] >> 16, .green = cpal[i] >> 8, .blue = cpal[i], .alpha = 255 };
-                lv_canvas_set_palette(live_panel, i, c);
-                lv_canvas_set_palette(live_panel_bot, i, c);
+                for (int s = 0; s < 5; s++) lv_canvas_set_palette(live_strips[s], i, c);
             }
-            lv_obj_invalidate(live_panel);
-            lv_obj_invalidate(live_panel_bot);
+            for (int s = 0; s < 5; s++) lv_obj_invalidate(live_strips[s]);
         }
-    } else if (cmd || ms - live_paint >= (v2_page == 5 && ms - flip_start < 700 ? 65 : 500)) {
+    } else if (jumped || cmd || ms - live_paint >= (v2_page == 5 && ms - flip_start < 700 ? 65 : 500)) {
         live_paint = ms;
         set_i4_default_palette();
         time_t current = time(NULL);
         shown = due_first(current); displayed = shown >= 0 ? peek225(shown) : 0;
         page = (v2_page >= 3 && v2_page <= 8) ? k_desk_map[v2_page] : 0;
+        hv2_disp_page = v2_page + 1;
         portENTER_CRITICAL(&wx_lock); memcpy(wx, report, sizeof wx); portEXIT_CRITICAL(&wx_lock);
         desk_render(ms, current);
         if (panorama) {
             for (int y = 0; y < 143; y++) {
                 int col = colorindex(skyrow[y]);
-                uint8_t *row = (y < 85) ? (fb + y * 160) : (fb_bot + (y - 85) * 160);
+                uint8_t *row = fb_s[y / 34] + (y % 34) * 160;
                 for (int i = 0; i < 160; i++) {
                     int b = row[i];
                     if (!(b & 240)) b |= col << 4;
@@ -533,20 +600,11 @@ bool h225_panel(bool idle, bool available) {
             }
         }
         flags_draw(current);
-        static int64_t next_log;
-        if (ms >= next_log || cmd) {
-            next_log = ms + 30000;
-            ESP_LOGI(TAG, "HORIZON V2 PAGE %d CLOCK %d WX %d%d%d FREE %u LARGEST %u",
-                     v2_page, current > 1700000000, wx[0].at > 0, wx[1].at > 0, wx[2].at > 0,
-                     (unsigned)esp_get_free_heap_size(),
-                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
-        }
-        lv_obj_invalidate(live_panel);
-        lv_obj_invalidate(live_panel_bot);
+        log_page_ok(v2_page, "I4", jumped || cmd != 0);
+        for (int s = 0; s < 5; s++) lv_obj_invalidate(live_strips[s]);
     }
 
-    lv_obj_remove_flag(live_panel, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_remove_flag(live_panel_bot, LV_OBJ_FLAG_HIDDEN);
+    for (int s = 0; s < 5; s++) lv_obj_remove_flag(live_strips[s], LV_OBJ_FLAG_HIDDEN);
     atomic_store(&live_cover, true);
     return true;
 }
@@ -611,7 +669,7 @@ unsigned h225_panel_keys(unsigned ev, bool allow) {
 }
 '''
     (main_dir / "live.inc").write_text(clean_live, encoding="utf-8")
-    print("  [OK]   Wrote unified clean Horizon v2 live.inc")
+    print("  [OK]   Wrote unified clean Horizon v2.4 live.inc")
     return 0
 
 
