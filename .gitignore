@@ -18,7 +18,8 @@ sdkconfig.sdk_token
 .env
 .env.*
 
-# Local compiled binaries & temp files
+# Local compiled binaries, IDE/CodeGraph indexes & temp files
+.codegraph/
 tests/bin/
 *.o
 *.exe

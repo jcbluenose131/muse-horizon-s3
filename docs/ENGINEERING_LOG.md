@@ -109,3 +109,6 @@ Caught immediately during live desk visual inspection on `COM4` (`30:ed:a0:0a:59
    - Live image (`0x20000` only, NVS untouched): `3,018,752 B` (28% free), SHA-256 `f50ff14f2a8944669a643aa8e6814d0dd1e1535348d6e8d973a66ab09bc76d1f`.
    - PDM candidate (`build-225-pdm`, NOT flashed): `3,018,752 B`, SHA-256 `26d62722f85d392a5d1617d0fa44b518f02496b0ae2aca8d7ec86daeb9646246`.
    - Live boot log: `TUANTUAN MMAP OK` ➔ `TUANTUAN PACK OK` ➔ `TUANTUAN HOME 1` ➔ `TUANTUAN PAL+FRAME OK anim=1 -> anim=0` ➔ `OTA image validated` ➔ `link.register acked` ➔ `HORIZON WEATHER 3` ➔ `TUANTUAN HOME 1 FREE=43860 LARGEST=14336` ➔ `TUANTUAN PAL+FRAME OK anim=0 frame=29` ➔ steady `int=43K/14K dma=35K/14K`, **0 panics**.
+5. **Local CodeGraph & Cross-Platform Governance**:
+   - Added `.codegraph/` to `.gitignore` and initialized local-only CodeGraph index (`46 files, 519 nodes, 1,075 edges`) for zero-token-waste AST navigation across C/Python modules.
+   - Synced `docs/HARDWARE_GUIDE.md` with 2-strip architecture and dual-button Settings `MENU` gate.
