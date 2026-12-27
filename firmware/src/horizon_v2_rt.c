@@ -80,6 +80,16 @@ static int s_bridge_cursor;
 static atomic_bool s_bridge_http_busy;
 static char s_bridge_last_status[48];
 
+/* 6. Full-CJK LVGL Overlay for Pages 6 (Muse Space) & 7 (Smart Home Bridge) */
+static lv_obj_t *s_lv_root;
+static lv_obj_t *s_lv_bar;
+static lv_obj_t *s_lv_hdr;
+static lv_obj_t *s_lv_src;
+static lv_obj_t *s_lv_body;
+static lv_obj_t *s_lv_foot;
+static int s_lv_kind; /* 0=none, 1=space, 2=bridge */
+static int64_t s_lv_last_ms;
+
 static void str_copy_z(char *dst, size_t cap, const char *src)
 {
     if (!dst || cap == 0) return;
@@ -470,94 +480,130 @@ bool hv2_crle_handle_key(int cmd, int64_t ms)
     return false;
 }
 
-/* ---------- Native Micro-Space Renderer (Page 12) ---------- */
+/* ---------- Full-CJK LVGL Pages (Page 6: Muse Space, Page 7: Smart Home Bridge) ---------- */
 
-static int space_col_rgb(uint8_t c)
+void hv2_lv_page_hide(void)
 {
-    switch (c) {
-        case SPACE_COL_MINT: return 0x73ECD4;
-        case SPACE_COL_GOLD: return 0xFFBE61;
-        case SPACE_COL_RED:  return 0xEF5145;
-        default:             return 0xFFF7DE;
+    if (s_lv_root) {
+        lv_obj_delete(s_lv_root);
+        s_lv_root = NULL;
+        s_lv_bar = s_lv_hdr = s_lv_src = s_lv_body = s_lv_foot = NULL;
     }
+    s_lv_kind = 0;
+    s_lv_last_ms = 0;
 }
 
-void hv2_space_draw_into_i4(time_t utc)
+static bool lv_page_ensure(int kind, uint32_t bar_hex)
 {
-    hv2_i4_clear();
-    if (s_space.privacy_cover) {
-        hv2_i4_box(0, 0, 320, 24, 0x232853);
-        hv2_i4_label(10, 4, 13, 0xFFBE61, "Muse Space  /  隱私遮罩中");
-        hv2_i4_label(34, 68, 21, 0xFFF7DE, "長按上鍵解除遮罩");
-        hv2_i4_label(10, 149, 13, 0x73ECD4, "下鍵換頁       長按上鍵顯示");
-        return;
+    if (!s_lv_root) {
+        s_lv_root = lv_obj_create(lv_layer_top());
+        if (!s_lv_root) return false;
+        lv_obj_remove_style_all(s_lv_root);
+        lv_obj_set_size(s_lv_root, 320, 170);
+        lv_obj_set_pos(s_lv_root, 0, 0);
+        lv_obj_set_style_bg_color(s_lv_root, lv_color_hex(0x0A1426), 0);
+        lv_obj_set_style_bg_opa(s_lv_root, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(s_lv_root, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_move_foreground(s_lv_root);
+
+        const lv_font_t *cjk = hv2_caption_font();
+
+        s_lv_bar = lv_obj_create(s_lv_root);
+        lv_obj_remove_style_all(s_lv_bar);
+        lv_obj_set_size(s_lv_bar, 320, 26);
+        lv_obj_set_pos(s_lv_bar, 0, 0);
+        lv_obj_set_style_bg_opa(s_lv_bar, LV_OPA_COVER, 0);
+        lv_obj_remove_flag(s_lv_bar, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+
+        s_lv_hdr = lv_label_create(s_lv_bar);
+        lv_obj_set_pos(s_lv_hdr, 8, 4);
+        lv_obj_set_style_text_font(s_lv_hdr, cjk, 0);
+        lv_obj_set_style_text_color(s_lv_hdr, lv_color_hex(0xFFF7DE), 0);
+
+        s_lv_src = lv_label_create(s_lv_bar);
+        lv_obj_align(s_lv_src, LV_ALIGN_RIGHT_MID, -8, 0);
+        lv_obj_set_style_text_font(s_lv_src, cjk, 0);
+        lv_obj_set_style_text_color(s_lv_src, lv_color_hex(0xFFBE61), 0);
+
+        s_lv_body = lv_label_create(s_lv_root);
+        lv_obj_set_pos(s_lv_body, 10, 34);
+        lv_obj_set_width(s_lv_body, 300);
+        lv_label_set_long_mode(s_lv_body, LV_LABEL_LONG_MODE_WRAP);
+        lv_obj_set_style_text_font(s_lv_body, cjk, 0);
+        lv_obj_set_style_text_line_space(s_lv_body, 5, 0);
+        lv_obj_set_style_text_color(s_lv_body, lv_color_hex(0xFFF7DE), 0);
+
+        s_lv_foot = lv_label_create(s_lv_root);
+        lv_obj_set_pos(s_lv_foot, 10, 146);
+        lv_obj_set_style_text_font(s_lv_foot, cjk, 0);
+        lv_obj_set_style_text_color(s_lv_foot, lv_color_hex(0x73ECD4), 0);
     }
+    lv_obj_set_style_bg_color(s_lv_bar, lv_color_hex(bar_hex), 0);
+    s_lv_kind = kind;
+    return true;
+}
+
+bool hv2_lv_space_tick(int64_t ms, time_t utc, bool force)
+{
+    if (hv2_needs_ram_yield()) { hv2_lv_page_hide(); return false; }
+    bool need_draw = force || !s_lv_root || s_lv_kind != 1 || (ms - s_lv_last_ms >= 1000);
+    if (!need_draw) return true;
+    s_lv_last_ms = ms;
+
     const space_slot_t *s = &s_space.slots[s_space.active_slot];
+    bool stale = s->active && space_is_stale(s, (uint32_t)(utc > 0 ? utc : 0));
+    uint32_t bar = s_space.privacy_cover ? 0x232853 : (stale ? 0x95465C : 0x145578);
+    if (!lv_page_ensure(1, bar)) return false;
+
+    char hdr[64], body[320], foot[64];
+    if (s_space.privacy_cover) {
+        snprintf(hdr, sizeof(hdr), "Muse 空間 (%u/3) 隱私遮罩", (unsigned)(s_space.active_slot + 1));
+        lv_label_set_text(s_lv_hdr, hdr);
+        lv_label_set_text(s_lv_src, "已隱藏");
+        lv_label_set_text(s_lv_body, "\n已開啟隱私遮罩保護\n長按右上鍵即可解除顯示");
+        lv_label_set_text(s_lv_foot, "長按右上鍵:解除   右下鍵:下一頁");
+        return true;
+    }
+
     if (!s->active) {
-        hv2_i4_box(0, 0, 320, 24, 0x145578);
-        hv2_i4_label(10, 4, 13, 0x73ECD4, "Muse Space  /  待推入");
-        hv2_i4_label(14, 52, 21, 0xFFF7DE, "請向 Muse 說推送空間");
-        hv2_i4_label(14, 92, 13, 0xA5CFF9, "支援 HTML 截圖 / KPI / 清單");
-        hv2_i4_label(10, 149, 13, 0x73ECD4, "下鍵換頁        上鍵切槽位");
-        return;
+        snprintf(hdr, sizeof(hdr), "Muse 空間 (第 %u/3 頁)", (unsigned)(s_space.active_slot + 1));
+        lv_label_set_text(s_lv_hdr, hdr);
+        lv_label_set_text(s_lv_src, "待推送");
+        lv_label_set_text(s_lv_body,
+                          "目前尚無看板資料\n"
+                          "請在手機對 Muse 說「推看板到 S3」\n"
+                          "支援：盯盤・進度條・清單・HTML投屏");
+        lv_label_set_text(s_lv_foot, "右上:切頁/長按遮罩  右下:下一頁");
+        return true;
     }
 
-    bool stale = space_is_stale(s, (uint32_t)(utc > 0 ? utc : 0));
-    hv2_i4_box(0, 0, 320, 24, stale ? 0x95465C : 0x145578);
-    char hdr[64];
-    snprintf(hdr, sizeof(hdr), "%s %s", s->title, stale ? "[過期]" : "");
-    hv2_i4_label(8, 4, 13, 0xFFF7DE, hdr);
-    if (s->source[0]) hv2_i4_label(224, 4, 13, 0xFFBE61, s->source);
+    snprintf(hdr, sizeof(hdr), "%s%s", s->title, stale ? " [已過期]" : "");
+    lv_label_set_text(s_lv_hdr, hdr);
+    lv_label_set_text(s_lv_src, s->source[0] ? s->source : "Muse");
 
-    if (s->mode == SPACE_MODE_KPI || s->mode == SPACE_MODE_SPARK) {
-        int n = s->item_count > 3 ? 3 : s->item_count;
-        for (int i = 0; i < n; i++) {
-            int x0 = 6 + i * 104;
-            hv2_i4_box(x0, 30, 98, 62, 0x232853);
-            hv2_i4_label(x0 + 4, 34, 13, 0xA5CFF9, s->items[i].label);
-            hv2_i4_label(x0 + 4, 52, 21, 0xFFF7DE, s->items[i].value);
-            hv2_i4_label(x0 + 4, 75, 13, space_col_rgb(s->items[i].color), s->items[i].delta);
-        }
-        if (s->spark_count >= 2) {
-            hv2_i4_box(6, 98, 308, 42, 0x0E153A);
-            int step = 292 / (s->spark_count - 1);
-            for (int i = 0; i < s->spark_count - 1; i++) {
-                int x1 = 14 + i * step;
-                int y1 = 135 - (s->spark[i] * 30 / 100);
-                int x2 = 14 + (i + 1) * step;
-                int y2 = 135 - (s->spark[i + 1] * 30 / 100);
-                hv2_i4_line(x1, y1, x2, y2, 0x73ECD4);
-            }
-        }
-    } else if (s->mode == SPACE_MODE_BARS) {
-        int n = s->item_count > 3 ? 3 : s->item_count;
-        for (int i = 0; i < n; i++) {
-            int y = 32 + i * 36;
-            hv2_i4_label(10, y, 13, 0xFFF7DE, s->items[i].label);
-            hv2_i4_label(240, y, 13, space_col_rgb(s->items[i].color), s->items[i].value);
-            hv2_i4_box(10, y + 18, 300, 10, 0x232853);
-            int fw = (300 * s->items[i].pct) / 100;
-            if (fw > 0) hv2_i4_box(10, y + 18, fw, 10, space_col_rgb(s->items[i].color));
-        }
-    } else { /* SPACE_MODE_LIST */
-        int n = s->item_count > 4 ? 4 : s->item_count;
-        for (int i = 0; i < n; i++) {
-            int y = 30 + i * 28;
-            if (i == s->cursor) hv2_i4_box(6, y - 2, 308, 24, 0x145578);
-            char row[64];
-            snprintf(row, sizeof(row), "%s %s %s",
-                     s->items[i].checked ? "[V]" : "[ ]",
-                     s->items[i].label,
-                     s->items[i].value);
-            hv2_i4_label(10, y, 13, s->items[i].checked ? 0x73ECD4 : 0xFFF7DE, row);
+    size_t pos = 0;
+    body[0] = 0;
+    int n = s->item_count > 4 ? 4 : s->item_count;
+    for (int i = 0; i < n && pos + 2 < sizeof(body); i++) {
+        if (s->mode == SPACE_MODE_LIST) {
+            pos += (size_t)snprintf(body + pos, sizeof(body) - pos, "%s%s %s %s\n",
+                                    i == s->cursor ? "▶ " : "  ",
+                                    s->items[i].checked ? "[✓]" : "[ ]",
+                                    s->items[i].label, s->items[i].value);
+        } else if (s->mode == SPACE_MODE_BARS) {
+            pos += (size_t)snprintf(body + pos, sizeof(body) - pos, "%s：%s (%u%%)\n",
+                                    s->items[i].label, s->items[i].value, (unsigned)s->items[i].pct);
+        } else {
+            pos += (size_t)snprintf(body + pos, sizeof(body) - pos, "%s  %s  %s\n",
+                                    s->items[i].label, s->items[i].value, s->items[i].delta);
         }
     }
-
-    char foot[64];
-    snprintf(foot, sizeof(foot), "上:%s  下:%s",
-             s->top_act[0] ? s->top_act : "切槽",
-             s->bot_act[0] ? s->bot_act : "換頁");
-    hv2_i4_label(8, 149, 13, 0x73ECD4, foot);
+    lv_label_set_text(s_lv_body, body[0] ? body : "（無細項）");
+    snprintf(foot, sizeof(foot), "右上:%s(長按遮罩)  右下:%s",
+             s->top_act[0] ? s->top_act : "切頁",
+             s->bot_act[0] ? s->bot_act : "下一頁");
+    lv_label_set_text(s_lv_foot, foot);
+    return true;
 }
 
 bool hv2_space_key(int cmd)
@@ -581,34 +627,43 @@ bool hv2_space_key(int cmd)
     return false;
 }
 
-/* ---------- Smart Home Bridge Page (Page 13) & Hardware Consent ---------- */
-
-void hv2_bridge_draw_into_i4(void)
+bool hv2_lv_bridge_tick(int64_t ms, bool force)
 {
-    hv2_i4_clear();
-    hv2_i4_box(0, 0, 320, 24, 0x232853);
-    char hdr[48];
-    snprintf(hdr, sizeof(hdr), "家電安全橋接  (%u/%d)", s_bridge.count, BRIDGE_MAX_DEVICES);
-    hv2_i4_label(10, 4, 13, 0x73ECD4, hdr);
+    if (hv2_needs_ram_yield()) { hv2_lv_page_hide(); return false; }
+    bool need_draw = force || !s_lv_root || s_lv_kind != 2 || (ms - s_lv_last_ms >= 1000);
+    if (!need_draw) return true;
+    s_lv_last_ms = ms;
+
+    if (!lv_page_ensure(2, 0x232853)) return false;
+
+    char hdr[64], body[320];
+    snprintf(hdr, sizeof(hdr), "智慧家電安全橋接 (%u/%d)", s_bridge.count, BRIDGE_MAX_DEVICES);
+    lv_label_set_text(s_lv_hdr, hdr);
+    lv_label_set_text(s_lv_src, "實體授權");
+
     if (s_bridge.count == 0) {
-        hv2_i4_label(16, 52, 21, 0xFFF7DE, "尚未授權任何家電");
-        hv2_i4_label(16, 92, 13, 0xA5CFF9, "請叫 Muse 發起 bridge.enroll");
+        lv_label_set_text(s_lv_body,
+                          "尚未授權任何區網家電\n"
+                          "請對 Muse 說「申請註冊區網家電」\n"
+                          "須按右上實體鍵同意後才寫入白名單");
     } else {
+        size_t pos = 0;
+        body[0] = 0;
         int shown = 0;
-        for (int i = 0; i < BRIDGE_MAX_DEVICES && shown < 4; i++) {
+        for (int i = 0; i < BRIDGE_MAX_DEVICES && shown < 4 && pos + 2 < sizeof(body); i++) {
             if (!s_bridge.dev[i].active) continue;
-            int y = 30 + shown * 26;
-            if (i == s_bridge_cursor) hv2_i4_box(6, y - 2, 308, 22, 0x145578);
-            char row[64];
-            snprintf(row, sizeof(row), "%s  %s:%u", s_bridge.dev[i].name, s_bridge.dev[i].host, s_bridge.dev[i].port);
-            hv2_i4_label(10, y, 13, 0xFFF7DE, row);
+            pos += (size_t)snprintf(body + pos, sizeof(body) - pos, "%s%s  %s:%u\n",
+                                    i == s_bridge_cursor ? "▶ " : "  ",
+                                    s_bridge.dev[i].name, s_bridge.dev[i].host, s_bridge.dev[i].port);
             shown++;
         }
+        if (s_bridge_last_status[0] && pos + 2 < sizeof(body)) {
+            snprintf(body + pos, sizeof(body) - pos, "狀態：%s", s_bridge_last_status);
+        }
+        lv_label_set_text(s_lv_body, body);
     }
-    if (s_bridge_last_status[0]) {
-        hv2_i4_label(10, 132, 13, 0xFFBE61, s_bridge_last_status);
-    }
-    hv2_i4_label(10, 149, 13, 0x73ECD4, "上鍵切選  長按上鍵移除  下鍵換頁");
+    lv_label_set_text(s_lv_foot, "右上:切換/長按移除  右下:下一頁");
+    return true;
 }
 
 bool hv2_bridge_key(int cmd)

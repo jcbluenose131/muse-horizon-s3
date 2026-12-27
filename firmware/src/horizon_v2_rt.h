@@ -46,10 +46,11 @@ bool hv2_take_jump_to_space(void);
 bool hv2_crle_render_into(uint8_t *fb_buf, uint32_t out_pal[16]);
 bool hv2_crle_handle_key(int cmd, int64_t ms); /* returns true if consumed */
 
-/* Space & Bridge page hooks for I4 canvas pages 12 & 13 */
-void hv2_space_draw_into_i4(time_t utc);
+/* Space & Bridge Full-CJK LVGL pages (Pages 6 & 7, 0 missing glyphs, 0 extra framebuffer RAM) */
+void hv2_lv_page_hide(void);
+bool hv2_lv_space_tick(int64_t ms, time_t utc, bool force);
 bool hv2_space_key(int cmd);
-void hv2_bridge_draw_into_i4(void);
+bool hv2_lv_bridge_tick(int64_t ms, bool force);
 bool hv2_bridge_key(int cmd);
 
 /* TuanTuan 256-color default home screen (Page 0): manages its own 20.6 KiB I8 canvas + LVGL labels.
