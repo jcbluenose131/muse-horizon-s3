@@ -215,3 +215,20 @@ Caught during Eric's v3.0 photo & tactile button check:
    - Live (`build-muse-tds3-pdm`, `0x20000` only): `3,084,288 B` (26% free), SHA-256 `b5d2daf3107dbef4b1d8507ba8bafa5a6f649f2c73ad86bdf7817905ec04957d`.
    - PDM Mic Candidate (`build-225-pdm`): `3,084,288 B` (26% free), SHA-256 `9e0824ca12324b9059fefa3274d84d5de99d2573048a7a8a30323943f594a025`.
    - Live `COM4` verified: **`HORIZON MARKET MANUAL REFRESH -> HTTP 200 OK 4/4 seq=2` in `1.3s`**, `0 Panics`, `11/11 pages PASS`, `3-Slot + spark[] PASS`, user's `恬恬追蹤清單` + `cursor=3` + checkmarks preserved intact.
+
+---
+
+## v3.2 Overnight Soak Fix — Offline-Resilient Companion Mode (Survives Meta Cloud VM `HTTP 502` Hibernation, 2026-12-28)
+
+Caught during Eric's first overnight soak test (Home screen disappeared and reverted to Meta's disconnected screen overnight):
+1. **Root Cause (Live `COM4` No-Reset Capture)**:
+   - Hardware, Wi-Fi (`wifi=up`), SNTP (`synced=1`), RAM (`135 KiB free`), and all 3 NVS Space slots were 100% healthy.
+   - Meta's Cloud VM (`hatch.metaaivm.com`, `vm_id=51b66ce2-...`) hibernated overnight and rejected WebSocket upgrades with **`E link.noise_ctrl: upgrade rejected: status 502`**.
+   - Both `muse_ui.c:5180` and `muse_input.c:2396` gated Horizon strictly on `muse_link_state() == MUSE_LINK_ONLINE` — immediately tearing down TuanTuan, Clock, Weather, TradingView, all 3 NVS Spaces, and both orange buttons whenever Meta's Cloud VM hiccupped or slept!
+2. **Fix (`hv2_paired_run` Offline-Resilient Companion Mode)**:
+   - Updated `muse_ui.c` and `muse_input.c` to keep the full Horizon Companion UI & both orange buttons 100% active across `MUSE_LINK_ONLINE`, `MUSE_LINK_CONNECTING`, and `MUSE_LINK_OFFLINE` (preserving Meta's native screens for `BOOT` / `UNPAIRED` / `PAIRING` / `CONFIRM` / `ERROR` / `MENU` / voice captions).
+   - Exported `hv2_muse_is_online()` so Companion Home Page 0 shows a calm, honest status badge: `| 工作中` (online), `| 雲端休眠中` (gold, Wi-Fi OK while Meta VM is `502`/reconnecting in background), or `| 離線待命` (amber, Wi-Fi offline).
+3. **Measured Live Hardware Verification During Active `HTTP 502` (`COM4`, 2026-12-28, 0 Panics)**:
+   - Live (`build-muse-tds3-pdm`, `0x20000` only): `3,084,288 B` (26% free), SHA-256 `562a556171f84b2e8e936f9d1ba796bf113d0ecb62e387bc4ebd406a91801cf4`.
+   - PDM Mic Candidate (`build-225-pdm`): `3,084,288 B` (26% free), SHA-256 `cd9e012e80cb44fe4836cd68f570d8262f5ea8981812a66323f9f0ba4d94258f`.
+   - Live `COM4` report *while `hatch.metaaivm.com` was actively returning `status 502`*: `0 Panics`, `TuanTuan 4-Strip PASS`, `SNTP synced=1`, `3-City Weather wx=3`, `TradingView Boot PASS`, `Market Manual Refresh PASS (seq=2 in 1.3s)`, `All 3 User NVS Spaces INTACT`, `All 11/11 pages rendered`.

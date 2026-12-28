@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "esp_partition.h"
 #include "esp_timer.h"
+#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/portmacro.h"
 #include "freertos/task.h"
@@ -23,6 +24,7 @@ extern void muse_state_set_asleep(bool asleep);
 extern void muse_state_poke(void);
 extern const lv_font_t *hv2_caption_font(void);
 extern const lv_font_t *hv2_translate_big_font(void);
+extern bool hv2_muse_is_online(void);
 
 /* Drawing helpers exported by runner.c (which includes desk.h) */
 extern void hv2_i4_clear(void);
@@ -589,9 +591,20 @@ bool hv2_tt_home_tick(int64_t ms, time_t utc, int place, int temp_c, int humid, 
                 lv_label_set_text(s_tt_sub_lbl, b);
                 lv_obj_set_style_text_color(s_tt_sub_lbl, lv_color_hex(0xFFBE61), 0);
             } else {
-                snprintf(b, sizeof(b), "%s | %s", city_name ? city_name : "", tt_mood_zh(cur_st));
+                bool cloud_ok = hv2_muse_is_online();
+                wifi_ap_record_t ap_tmp;
+                bool wifi_ok = (esp_wifi_sta_get_ap_info(&ap_tmp) == ESP_OK);
+                if (cloud_ok) {
+                    snprintf(b, sizeof(b), "%s | %s", city_name ? city_name : "", tt_mood_zh(cur_st));
+                    lv_obj_set_style_text_color(s_tt_sub_lbl, lv_color_hex(0xA5CFF9), 0);
+                } else if (wifi_ok) {
+                    snprintf(b, sizeof(b), "%s | 雲端休眠中", city_name ? city_name : "");
+                    lv_obj_set_style_text_color(s_tt_sub_lbl, lv_color_hex(0xFFBE61), 0);
+                } else {
+                    snprintf(b, sizeof(b), "%s | 離線待命", city_name ? city_name : "");
+                    lv_obj_set_style_text_color(s_tt_sub_lbl, lv_color_hex(0xFF7950), 0);
+                }
                 lv_label_set_text(s_tt_sub_lbl, b);
-                lv_obj_set_style_text_color(s_tt_sub_lbl, lv_color_hex(0xA5CFF9), 0);
             }
 
             if (s_chat_reply[0] || s_chat_user[0]) {
