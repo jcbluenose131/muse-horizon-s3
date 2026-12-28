@@ -99,9 +99,10 @@ def main() -> int:
         "    }\n"
         "    return &big_font;\n"
         "}\n"
+        "extern bool noise_ctrl_is_registered(void);\n"
         "bool hv2_muse_is_online(void)\n"
         "{\n"
-        "    return muse_link_state() == MUSE_LINK_ONLINE;\n"
+        "    return muse_link_state() == MUSE_LINK_ONLINE && noise_ctrl_is_registered();\n"
         "}\n"
     )
     old_prop_fn = (
@@ -116,9 +117,13 @@ def main() -> int:
         "}\n"
     )
     old_fn = "\nconst lv_font_t *hv2_caption_font(void)\n{\n    return caption_font();\n}\n"
-    if "hv2_muse_is_online(void)" not in ui_txt:
-        if "hv2_translate_big_font(void)\n{" in ui_txt:
-            ui_txt += "\nbool hv2_muse_is_online(void)\n{\n    return muse_link_state() == MUSE_LINK_ONLINE;\n}\n"
+    old_v32_online = "bool hv2_muse_is_online(void)\n{\n    return muse_link_state() == MUSE_LINK_ONLINE;\n}"
+    new_v33_online = "extern bool noise_ctrl_is_registered(void);\nbool hv2_muse_is_online(void)\n{\n    return muse_link_state() == MUSE_LINK_ONLINE && noise_ctrl_is_registered();\n}"
+    if "noise_ctrl_is_registered" not in ui_txt:
+        if old_v32_online in ui_txt:
+            ui_txt = ui_txt.replace(old_v32_online, new_v33_online, 1)
+        elif "hv2_translate_big_font(void)\n{" in ui_txt:
+            ui_txt += "\n" + new_v33_online + "\n"
         elif old_prop_fn in ui_txt:
             ui_txt = ui_txt.replace(old_prop_fn, v3_font_fn, 1)
         elif old_fn in ui_txt:
@@ -126,7 +131,7 @@ def main() -> int:
         else:
             ui_txt += v3_font_fn
         ui_c.write_text(ui_txt, encoding="utf-8")
-        print("  [OK]   Exported hv2_muse_is_online() + VN/CJK font chains in muse_ui.c")
+        print("  [OK]   Exported hv2_muse_is_online() (v3.3 registered gate) + VN/CJK font chains in muse_ui.c")
 
     # v3.2 Offline-Resilient Companion Mode: keep Horizon desktop & orange buttons 100% alive
     # even when Meta Cloud VM hibernates overnight (HTTP 502) or Wi-Fi blinks!
@@ -208,8 +213,32 @@ def main() -> int:
         '    if(strcmp(command,"horizon.flag")==0){',
     )
 
-    # 6. Register new commands in main/noise_control.cpp
+    # 6. Register new commands in main/noise_control.cpp + v3.3 Zero-PSRAM INBOUND_IN_PLACE (-30 KiB RAM!)
     nc_cpp = main_dir / "noise_control.cpp"
+    patch_once(
+        nc_cpp,
+        "CONFIG_MUSE_BOARD_TDS3_PDM",
+        "#if SMALL_CONTROL_SESSION && (CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV || \\\n"
+        "                              CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11 || \\\n"
+        "                              CONFIG_MUSE_BOARD_AI_PASSPORT)",
+        "#if SMALL_CONTROL_SESSION && (CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV || \\\n"
+        "                              CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11 || \\\n"
+        "                              CONFIG_MUSE_BOARD_AI_PASSPORT || \\\n"
+        "                              CONFIG_MUSE_BOARD_TDS3_PDM)",
+    )
+    patch_once(
+        nc_cpp,
+        "CONFIG_MUSE_BOARD_AI_PASSPORT || CONFIG_MUSE_BOARD_TDS3_PDM",
+        "#if INBOUND_IN_PLACE && CONFIG_MUSE_BOARD_AI_PASSPORT",
+        "#if INBOUND_IN_PLACE && (CONFIG_MUSE_BOARD_AI_PASSPORT || CONFIG_MUSE_BOARD_TDS3_PDM)",
+    )
+    patch_once(
+        nc_cpp,
+        "noise_ctrl_is_registered",
+        'extern "C" bool noise_ctrl_is_connected(void) {\n    return s_connected;\n}',
+        'extern "C" bool noise_ctrl_is_connected(void) {\n    return s_connected;\n}\n\n'
+        'extern "C" bool noise_ctrl_is_registered(void) {\n    return s_connected && s_register_acked;\n}',
+    )
     patch_once(
         nc_cpp,
         '"horizon.canvas_rle"',
