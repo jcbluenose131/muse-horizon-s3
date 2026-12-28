@@ -99,6 +99,10 @@ def main() -> int:
         "    }\n"
         "    return &big_font;\n"
         "}\n"
+        "bool hv2_muse_is_online(void)\n"
+        "{\n"
+        "    return muse_link_state() == MUSE_LINK_ONLINE;\n"
+        "}\n"
     )
     old_prop_fn = (
         "\nconst lv_font_t *hv2_caption_font(void)\n"
@@ -112,15 +116,36 @@ def main() -> int:
         "}\n"
     )
     old_fn = "\nconst lv_font_t *hv2_caption_font(void)\n{\n    return caption_font();\n}\n"
-    if "hv2_translate_big_font(void)\n{" not in ui_txt:
-        if old_prop_fn in ui_txt:
+    if "hv2_muse_is_online(void)" not in ui_txt:
+        if "hv2_translate_big_font(void)\n{" in ui_txt:
+            ui_txt += "\nbool hv2_muse_is_online(void)\n{\n    return muse_link_state() == MUSE_LINK_ONLINE;\n}\n"
+        elif old_prop_fn in ui_txt:
             ui_txt = ui_txt.replace(old_prop_fn, v3_font_fn, 1)
         elif old_fn in ui_txt:
             ui_txt = ui_txt.replace(old_fn, v3_font_fn, 1)
         else:
             ui_txt += v3_font_fn
         ui_c.write_text(ui_txt, encoding="utf-8")
-        print("  [OK]   Upgraded hv2_caption_font() + hv2_translate_big_font() with 4-bpp Vietnamese + CJK")
+        print("  [OK]   Exported hv2_muse_is_online() + VN/CJK font chains in muse_ui.c")
+
+    # v3.2 Offline-Resilient Companion Mode: keep Horizon desktop & orange buttons 100% alive
+    # even when Meta Cloud VM hibernates overnight (HTTP 502) or Wi-Fi blinks!
+    patch_once(
+        ui_c,
+        "hv2_paired_run",
+        "int view=safe?(q?q:((muse_link_state()==MUSE_LINK_ONLINE&&(!s_caption_lbl||lv_obj_has_flag(s_caption_lbl,LV_OBJ_FLAG_HIDDEN))&&(!s_reply_lbl||lv_obj_has_flag(s_reply_lbl,LV_OBJ_FLAG_HIDDEN)))?3:0)):0;",
+        "muse_link_state_t hv2_ls=muse_link_state();\n"
+        "        bool hv2_paired_run=(hv2_ls==MUSE_LINK_ONLINE||hv2_ls==MUSE_LINK_CONNECTING||hv2_ls==MUSE_LINK_OFFLINE);\n"
+        "        int view=safe?(q?q:((hv2_paired_run&&(!s_caption_lbl||lv_obj_has_flag(s_caption_lbl,LV_OBJ_FLAG_HIDDEN))&&(!s_reply_lbl||lv_obj_has_flag(s_reply_lbl,LV_OBJ_FLAG_HIDDEN)))?3:0)):0;",
+    )
+    patch_once(
+        inp_c,
+        "hv2_paired_run",
+        "own=h225_panel_keys(own,muse_link_state()==MUSE_LINK_ONLINE&&!muse_local_press_prompting());",
+        "muse_link_state_t hv2_ls=muse_link_state();\n"
+        "        bool hv2_paired_run=(hv2_ls==MUSE_LINK_ONLINE||hv2_ls==MUSE_LINK_CONNECTING||hv2_ls==MUSE_LINK_OFFLINE);\n"
+        "        own=h225_panel_keys(own,hv2_paired_run&&!muse_local_press_prompting());",
+    )
 
     # Hook bridge enrollment approval card into muse_ui.c view selector
     patch_once(
