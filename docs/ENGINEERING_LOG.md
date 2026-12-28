@@ -232,3 +232,23 @@ Caught during Eric's first overnight soak test (Home screen disappeared and reve
    - Live (`build-muse-tds3-pdm`, `0x20000` only): `3,084,288 B` (26% free), SHA-256 `562a556171f84b2e8e936f9d1ba796bf113d0ecb62e387bc4ebd406a91801cf4`.
    - PDM Mic Candidate (`build-225-pdm`): `3,084,288 B` (26% free), SHA-256 `cd9e012e80cb44fe4836cd68f570d8262f5ea8981812a66323f9f0ba4d94258f`.
    - Live `COM4` report *while `hatch.metaaivm.com` was actively returning `status 502`*: `0 Panics`, `TuanTuan 4-Strip PASS`, `SNTP synced=1`, `3-City Weather wx=3`, `TradingView Boot PASS`, `Market Manual Refresh PASS (seq=2 in 1.3s)`, `All 3 User NVS Spaces INTACT`, `All 11/11 pages rendered`.
+
+---
+
+## v3.3 Zero-PSRAM Noise In-Place Fix — Eliminated `session buffer alloc failed` & Fake-Online Split-Brain (2026-12-28)
+
+Caught immediately after Eric woke Meta's Cloud VM (`502 -> 101`) and observed *"Muse reports device offline while S3 desktop looks online"*:
+1. **Two Interlocking Root Causes (Live `COM4` Capture)**:
+   - **`E link.noise_ctrl: session buffer alloc failed` (+ `int=24K/7K min=2K`)**: On Zero-PSRAM `CONFIG_MUSE_BOARD_TDS3_PDM`, `main/noise_control.cpp` had `INBOUND_IN_PLACE = 0` and tried to dynamically allocate three `17 KiB` blocks (`rx_buf`, `tf_scratch`, `sr_scratch`) + `7K + 6K + 6K` = **`70 KiB`** on every WebSocket upgrade. With `v3.2` keeping TuanTuan's 4 strips (`23 KiB`) alive during boot/reconnect, `session buffer alloc` failed repeatedly, and even when it squeaked through during a market yield, internal RAM dropped to **`24K/7K (min=2K)`**, starving `link.register` / `cJSON`!
+   - **False-Online Badge Split-Brain**: `announce_session_up()` set `MUSE_LINK_ONLINE` on `ws_connected` *before* `link.register` was acknowledged (`s_register_acked`), so the S3 badge could show `工作中` even when Meta's VM had not registered the device.
+   - **Bonus Finding on Overnight VM Wake**: Live boot trace confirmed our board ALREADY calls `POST https://api.muse.ai/vm/wake` 14 ms after `HTTP 502`, but Meta's backend currently returns `HTTP 401` on `/vm/wake` for community device tokens (while accepting the same token with `HTTP 200` on `/fetch_vms`), logging `the API refused to wake the VM; opening the Muse app wakes it`.
+2. **Fix (`integrate_v2.py` -> `main/noise_control.cpp` + `components/muse/muse_ui.c`)**:
+   - Added `CONFIG_MUSE_BOARD_TDS3_PDM` to upstream Zero-PSRAM **`INBOUND_IN_PLACE 1`** + **`SR_SCRATCH (4 * 1024)`** + boot-time **`keep_session_buffers()`**: pre-reserves all 5 Noise buffers (`40 KiB` total instead of `70 KiB`, saving **`+30 KiB`** internal RAM) ONCE at `noise_ctrl_init()` before heap fragmentation.
+   - Exported `noise_ctrl_is_registered()` (`return s_connected && s_register_acked;`) and gated `hv2_muse_is_online()` on `muse_link_state() == MUSE_LINK_ONLINE && noise_ctrl_is_registered()`.
+3. **Measured Live Hardware Verification (`COM4`, 2026-12-28, 0 Panics)**:
+   - Live (`build-muse-tds3-pdm`, `0x20000` only): `3,084,288 B` (26% free), SHA-256 `e867ad044add3a5b6f39e94500c86143b30cc3de71c581f200dd7d620a951a00`.
+   - PDM Mic Candidate (`build-225-pdm`): `3,084,288 B` (26% free), SHA-256 `f00d24de849d406bbe73f4437b946ca33af9805282f2497ed8d4873d076b1c0c`.
+   - **Before vs. After on Live `COM4` while `ws=up` + TuanTuan Active**:
+     - `link.register`: **0 `session buffer alloc failed`**; `sent link.register (5683 B)` at `5.0s` -> **`link.register acked; tunnel may open`** at `9.4s` on the 1st attempt!
+     - Steady-state free internal RAM (`ws=up` + TuanTuan): **`25K/7K (min=2K)` -> `65K/31K (min=34K)`** (**+40 KiB free**, **4.4× largest contiguous block**, **17× minimum floor**!).
+     - LVGL pages (`ws=up`): **`87.8 KiB` free / `31.7 KiB` largest**; TradingView boot + manual refresh (`HTTP 200 4/4 seq=2 in 1.3s`) PASS while `ws=up`; all 11/11 pages PASS; all 3 user NVS Spaces INTACT.
