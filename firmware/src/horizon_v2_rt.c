@@ -83,6 +83,14 @@ static noise_ctrl_session_generation_t s_enroll_gen;
 static int s_enroll_result; /* 0=none, 1=approved, 2=rejected, 3=expired */
 static int s_bridge_cursor;
 static atomic_bool s_bridge_http_busy;
+static atomic_int  s_hv2_net_busy;
+
+void hv2_net_busy_enter(void) { atomic_fetch_add(&s_hv2_net_busy, 1); }
+void hv2_net_busy_leave(void) {
+    int prev = atomic_fetch_sub(&s_hv2_net_busy, 1);
+    if (prev <= 0) atomic_store(&s_hv2_net_busy, 0);
+}
+bool hv2_net_is_busy(void) { return atomic_load(&s_hv2_net_busy) > 0; }
 static char s_bridge_last_status[48];
 
 /* 6. Full-CJK + Vietnamese LVGL Overlay for Pages 1(Translate), 2(Market), 3(Space) & 10(Bridge) */
@@ -386,9 +394,14 @@ static const char *tt_mood_zh(tt_state_t st)
 void hv2_tt_home_hide(void)
 {
     if (s_tt_root) {
+        for (unsigned i = 0; i < TTAN_STRIP_COUNT; i++) {
+            if (s_tt_canvas[i]) {
+                lv_image_set_src(s_tt_canvas[i], NULL);
+                s_tt_canvas[i] = NULL;
+            }
+        }
         lv_obj_delete(s_tt_root);
         s_tt_root = NULL;
-        for (unsigned i = 0; i < TTAN_STRIP_COUNT; i++) s_tt_canvas[i] = NULL;
         s_tt_top_lbl = s_tt_time_lbl = s_tt_sec_lbl = s_tt_sub_lbl = s_tt_chat_box = s_tt_city_lbl = s_tt_hint_lbl = NULL;
     }
     for (unsigned i = 0; i < TTAN_STRIP_COUNT; i++) {
@@ -440,6 +453,10 @@ bool hv2_tt_home_tick(int64_t ms, time_t utc, int place, int temp_c, int humid, 
         /* Right: 140x140 256-color TuanTuan animation (y=2..142) */
         for (unsigned i = 0; i < TTAN_STRIP_COUNT; i++) {
             s_tt_canvas[i] = lv_canvas_create(s_tt_root);
+            if (!s_tt_canvas[i]) {
+                hv2_tt_home_hide();
+                return false;
+            }
             lv_canvas_set_buffer(s_tt_canvas[i], s_tt_i8[i], TTAN_W, TTAN_STRIP_ROWS, LV_COLOR_FORMAT_I8);
             lv_obj_set_pos(s_tt_canvas[i], 176, 2 + (int)(i * TTAN_STRIP_ROWS));
             lv_obj_remove_flag(s_tt_canvas[i], LV_OBJ_FLAG_CLICKABLE);

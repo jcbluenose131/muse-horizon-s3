@@ -26,8 +26,11 @@ bool hv2_has_tuantuan(void);
 /* Trigger a real-event TuanTuan animation state (safe from any task). */
 void hv2_tt_event(tt_state_t st, int64_t duration_ms, tt_state_t fallback);
 
-/* Check if voice router or bridge HTTP currently needs visual buffers yielded (+25 KB DMA RAM). */
+/* Check if voice router, bridge HTTP, or SDK cloud auth/wake currently needs visual buffers yielded (+23 KB DMA RAM). */
 bool hv2_needs_ram_yield(void);
+void hv2_net_busy_enter(void);
+void hv2_net_busy_leave(void);
+bool hv2_net_is_busy(void);
 
 /* Home Link command dispatcher for horizon.canvas_rle / horizon.space / horizon.space.clear /
  * horizon.bridge.enroll / horizon.bridge.call. Returns cJSON* if handled, NULL if unknown. */
