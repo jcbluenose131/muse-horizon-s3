@@ -196,7 +196,7 @@ def main() -> int:
         "ESP_ERROR_CHECK(esp_wifi_start());\n    esp_wifi_set_max_tx_power(68); /* 17 dBm: charger-safe Wi-Fi */",
     )
 
-    # 5. Wire new commands into main/app.c
+    # 5. Wire new commands + v3.4 Zero-PSRAM TLS RAM yield & stack hardening into main/app.c
     app_c = main_dir / "app.c"
     patch_once(
         app_c,
@@ -212,6 +212,88 @@ def main() -> int:
         '      if (hv2r) return hv2r; }\n'
         '    if(strcmp(command,"horizon.flag")==0){',
     )
+    # v3.4a: Yield TuanTuan (+23 KiB RAM) & block concurrent weather/market HTTPS during vm_auth_rfsh + bump stack 8K->9K
+    patch_once(
+        app_c,
+        "extern void hv2_net_busy_enter(void);",
+        "static void vm_auth_refresh_task(void *arg) {",
+        "extern void hv2_net_busy_enter(void);\nextern void hv2_net_busy_leave(void);\nstatic void vm_auth_refresh_task(void *arg) {",
+    )
+    patch_once(
+        app_c,
+        "hv2_net_busy_enter(); /* vm_auth_rfsh */",
+        '    ESP_LOGI(TAG, "refreshing VM credentials and reconnecting");',
+        '    ESP_LOGI(TAG, "refreshing VM credentials and reconnecting");\n'
+        '    hv2_net_busy_enter(); /* vm_auth_rfsh */\n'
+        '    vTaskDelay(pdMS_TO_TICKS(100)); /* let LVGL release TuanTuan 23 KiB before TLS */',
+    )
+    patch_once(
+        app_c,
+        "hv2_net_busy_leave(); /* vm_auth_rfsh */",
+        '    if (have_operation_gate) {\n'
+        '        operation_gate_give();\n'
+        '    }\n'
+        '    finish_vm_auth_refresh_task();',
+        '    hv2_net_busy_leave(); /* vm_auth_rfsh */\n'
+        '    if (have_operation_gate) {\n'
+        '        operation_gate_give();\n'
+        '    }\n'
+        '    finish_vm_auth_refresh_task();',
+    )
+    patch_once(
+        app_c,
+        '"vm_auth_rfsh", 9216',
+        'xTaskCreate(vm_auth_refresh_task, "vm_auth_rfsh", 8192, NULL, 4, NULL)',
+        'xTaskCreate(vm_auth_refresh_task, "vm_auth_rfsh", 9216, NULL, 4, NULL)',
+    )
+    patch_once(
+        app_c,
+        "hv2_net_busy_enter(); /* vm_wake */",
+        '            ESP_LOGI(TAG, "VM %s unreachable; asking the API to wake it", vm_id);\n'
+        '            long retry_after_s = -1;\n'
+        '            int rc = vm_api_wake_vm(access, vm_id, &retry_after_s);\n'
+        '            if (rc == VM_API_ERR_AUTH && have_operation_gate) {\n'
+        '                vm_api_budget_begin(VM_WAKE_BUDGET_MS);\n'
+        '                rc = vm_wake_refused_with_gate_held(&access, vm_id, &retry_after_s);\n'
+        '                vm_api_budget_end();\n'
+        '            }',
+        '            ESP_LOGI(TAG, "VM %s unreachable; asking the API to wake it", vm_id);\n'
+        '            hv2_net_busy_enter(); /* vm_wake */\n'
+        '            vTaskDelay(pdMS_TO_TICKS(100));\n'
+        '            long retry_after_s = -1;\n'
+        '            int rc = vm_api_wake_vm(access, vm_id, &retry_after_s);\n'
+        '            if (rc == VM_API_ERR_AUTH && have_operation_gate) {\n'
+        '                vm_api_budget_begin(VM_WAKE_BUDGET_MS);\n'
+        '                rc = vm_wake_refused_with_gate_held(&access, vm_id, &retry_after_s);\n'
+        '                vm_api_budget_end();\n'
+        '            }\n'
+        '            hv2_net_busy_leave();',
+    )
+
+    # 5b. v3.4b: KILL Codex legacy panic-trapdoor in main/runner.c!
+    # Previously, ANY single ESP_RST_PANIC/TASK_WDT caused horizon_boot() to skip config_setup_complete()
+    # and trap the paired board forever in Codex's old Muse-less Sun-Horizon desktop()!
+    runner_c = main_dir / "runner.c"
+    patch_once(
+        runner_c,
+        "/* hv2_no_panic_trapdoor */",
+        "if(!native&&esp_reset_reason()!=ESP_RST_PANIC&&esp_reset_reason()!=ESP_RST_TASK_WDT&&nvs_flash_init()==ESP_OK){",
+        "/* hv2_no_panic_trapdoor */ if(!native&&nvs_flash_init()==ESP_OK){",
+    )
+
+    # 5c. v3.4c: Enforce CONFIG_ESP32S3_DATA_CACHE_32KB=y on build sdkconfigs!
+    # ESP-IDF v6.0.3 + DATA_CACHE_16KB adds 0x3C000000..0x3C004000 (16 KiB) to heap, which lies
+    # outside esp_ptr_in_dram() -> ANY FreeRTOS task stack allocated there immediately crashes in
+    # spi_flash_disable_interrupts_caches_and_other_cpu (cache_utils.c:126) on the first NVS op!
+    for bdir in ("build-muse-tds3-pdm", "build-225-pdm"):
+        sc = SDK_ESP32 / bdir / "sdkconfig"
+        if sc.exists():
+            stxt = sc.read_text(encoding="utf-8")
+            if "CONFIG_ESP32S3_DATA_CACHE_16KB=y" in stxt:
+                stxt = stxt.replace("CONFIG_ESP32S3_DATA_CACHE_16KB=y", "# CONFIG_ESP32S3_DATA_CACHE_16KB is not set")
+                stxt = stxt.replace("# CONFIG_ESP32S3_DATA_CACHE_32KB is not set", "CONFIG_ESP32S3_DATA_CACHE_32KB=y")
+                sc.write_text(stxt, encoding="utf-8")
+                print(f"  [OK]   Switched {bdir}/sdkconfig DATA_CACHE 16KB -> 32KB (eliminates 0x3C000000 NVS assert)")
 
     # 6. Register new commands in main/noise_control.cpp + v3.3 Zero-PSRAM INBOUND_IN_PLACE (-30 KiB RAM!)
     nc_cpp = main_dir / "noise_control.cpp"
@@ -529,7 +611,7 @@ static void mkt225(void *arg) {
 static void free_i4_panel(void) {
     hv2_bind_i4_strips(NULL);
     for (int i = 0; i < 5; i++) {
-        if (live_strips[i]) { lv_obj_delete(live_strips[i]); live_strips[i] = NULL; }
+        if (live_strips[i]) { lv_image_set_src(live_strips[i], NULL); lv_obj_delete(live_strips[i]); live_strips[i] = NULL; }
         if (indexed_s[i]) { free(indexed_s[i]); indexed_s[i] = NULL; }
         fb_s[i] = NULL;
     }
@@ -641,8 +723,16 @@ bool h225_panel(bool idle, bool available) {
 
     if (atomic_load(&meteo_active)) return false;
 
+    /* v3.4: When SDK vm_auth_rfsh / vm_wake runs TLS, yield heavy 23 KiB canvas strips (Page 0 / I4)
+     * and defer weather/market HTTPS so two TLS stacks never collide, while keeping LVGL Pages 1/2/3/10 live! */
+    bool net_busy = hv2_net_is_busy();
+    if (net_busy) {
+        hv2_tt_home_hide();
+        free_i4_panel();
+    }
+
     /* Background HTTPS tasks (weather + TradingView market) cleanly borrow visual RAM */
-    if (ms >= refresh225 && !warning && due_first(time(NULL)) < 0 && !cmd) {
+    if (!net_busy && ms >= refresh225 && !warning && due_first(time(NULL)) < 0 && !cmd) {
         wifi_ap_record_t ap;
         if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
             refresh225 = ms + 1200000;
@@ -665,7 +755,7 @@ bool h225_panel(bool idle, bool available) {
         }
     }
 
-    if (hv2_market_wants_fetch(ms) && !warning && due_first(time(NULL)) < 0 && !cmd) {
+    if (!net_busy && hv2_market_wants_fetch(ms) && !warning && due_first(time(NULL)) < 0 && !cmd) {
         wifi_ap_record_t ap;
         if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
             atomic_store(&live_cover, false);
@@ -690,6 +780,7 @@ bool h225_panel(bool idle, bool available) {
 
     /* Route A: Default Page 0 -> Unified Companion Home (TuanTuan + Date/Temp/Humid + Live Marquee Chat!) */
     if (v2_page == 0 && hv2_has_tuantuan() && !need_i4) {
+        if (net_busy) { atomic_store(&live_cover, false); return false; }
         hv2_lv_page_hide();
         free_i4_panel();
         portENTER_CRITICAL(&wx_lock); memcpy(wx, report, sizeof wx); portEXIT_CRITICAL(&wx_lock);
@@ -723,6 +814,7 @@ bool h225_panel(bool idle, bool available) {
     }
 
     /* Route C: Pages 4..9 or active HTML RLE -> 5 x 320x34 I4 Strips (5.37 KiB each, 0-fragmentation!) */
+    if (net_busy) { atomic_store(&live_cover, false); return false; }
     hv2_tt_home_hide();
     hv2_lv_page_hide();
     if (!live_strips[0]) {

@@ -252,3 +252,23 @@ Caught immediately after Eric woke Meta's Cloud VM (`502 -> 101`) and observed *
      - `link.register`: **0 `session buffer alloc failed`**; `sent link.register (5683 B)` at `5.0s` -> **`link.register acked; tunnel may open`** at `9.4s` on the 1st attempt!
      - Steady-state free internal RAM (`ws=up` + TuanTuan): **`25K/7K (min=2K)` -> `65K/31K (min=34K)`** (**+40 KiB free**, **4.4× largest contiguous block**, **17× minimum floor**!).
      - LVGL pages (`ws=up`): **`87.8 KiB` free / `31.7 KiB` largest**; TradingView boot + manual refresh (`HTTP 200 4/4 seq=2 in 1.3s`) PASS while `ws=up`; all 11/11 pages PASS; all 3 user NVS Spaces INTACT.
+
+---
+
+## v3.4 Silicon-Level Root-Cause Fix — Eliminated ESP-IDF v6.0.3 `0x3C000000` NVS Assert & Codex `runner.c` Panic Trapdoor (2026-12-28)
+
+Caught during a 2-hour continuous run (`t = 7085.7s`) where S3 suddenly reverted to Codex's old Sun-Horizon screen (`HORIZON FRAME 901`, no TuanTuan, no Muse):
+1. **Two Exact Root Causes Proven Live on `COM4`**:
+   - **Root Cause A (Upstream ESP-IDF v6.0.3 + `CONFIG_ESP32S3_DATA_CACHE_16KB` Silicon Trap)**:
+     - With `DATA_CACHE_16KB=y`, `memory_layout.c:102` adds `16 KiB` at **`0x3C000000..0x3C004000`** (`SOC_DROM_LOW`) to the DRAM heap, while `cache_utils.c:59` (`esp_task_stack_is_sane_cache_disabled()`) checks `esp_ptr_in_dram(sp)` which **excludes `0x3C000000`**!
+     - Whenever any dynamic FreeRTOS task (`vm_auth_rfsh`) had its stack allocated in `0x3C000000` (captured live: **`Backtrace: 0x40381ca1:0x3c002020`**), its very first NVS read/write immediately panicked with **`assert failed: spi_flash_disable_interrupts_caches_and_other_cpu cache_utils.c:126 (esp_task_stack_is_sane_cache_disabled())`**!
+   - **Root Cause B (Codex Legacy `main/runner.c:108` Panic Trapdoor)**:
+     - `horizon_boot()` explicitly skipped `config_setup_complete()` whenever `esp_reset_reason() == ESP_RST_PANIC || ESP_RST_TASK_WDT`, permanently booting Codex's pre-Muse standalone Sun-Horizon `desktop()` (no TuanTuan, no Muse, no TradingView, no Spaces) until power-cycled!
+2. **Fixes (`horizon_v2_rt.{h,c}` + `integrate_v2.py` -> `app.c`, `runner.c`, `live.inc`, `sdkconfig`)**:
+   - Switched **`CONFIG_ESP32S3_DATA_CACHE_16KB=y` -> `CONFIG_ESP32S3_DATA_CACHE_32KB=y`** (enforced in `integrate_v2.py` for both `build-muse-tds3-pdm` and `build-225-pdm`): completely removes the cursed `0x3C000000` heap block (making `cache_utils.c:126` mathematically impossible for every task) AND doubles Data Cache to `32 KiB`.
+   - Removed the `ESP_RST_PANIC`/`ESP_RST_TASK_WDT` trapdoor in `main/runner.c:108` so a paired device ALWAYS recovers cleanly into Muse Horizon + TuanTuan.
+   - Added `hv2_net_busy_enter()/leave()` around `vm_auth_refresh_task` (bumped stack `8192 -> 9216`) and `vm_wake_task` to yield heavy `23 KiB` canvas strips and prevent concurrent weather/market TLS collisions while keeping LVGL pages `1/2/3/10` uninterrupted; added `lv_image_set_src(canvas, NULL)` before canvas deletion (0 `lv_image_src_get_type` errors).
+3. **Measured Live Hardware Verification (`COM4`, 2026-12-28, 0 Panics)**:
+   - Live (`build-muse-tds3-pdm`, `0x20000` only): `3,084,288 B` (26% free), SHA-256 `4ab709a613d7e74f3396b3d09e67cdc708a7af7e49571c5f02f830fa8677ab34`.
+   - PDM Mic Candidate (`build-225-pdm`): `3,084,288 B` (26% free), SHA-256 `78d64784a7cbb7963a0dde1c148a881c8f1206cd31a92bc4654cf57b4cbc2fdf`.
+   - Live `COM4` verified: **`sent link.register (5683 B)` at `3.5s` -> `link.register acked` at `3.7s` (0.2s!)**, steady-state `ws=up` + TuanTuan **`int=50K/19K min=21K ret=23K/18K`**, LVGL pages `72.1 KiB / largest 34.8 KiB`, TradingView boot + manual refresh (`seq=2` in `1.3s`) PASS while `ws=up`, `11/11` pages PASS, 0 `0x3C000000` blocks, 0 `lv_image_src` errors, all 3 user NVS Spaces intact.
